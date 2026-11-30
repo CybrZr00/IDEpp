@@ -71,13 +71,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private bool _warnedAboutNewFileAnalysis;
 
     /// <summary>
-    /// The current solution's unloaded projects, as solution-relative, backslash-separated paths
-    /// ('src\App\App.csproj') compared case-insensitively - the form <see cref="UnloadedProjectsStore"/>
-    /// writes and <c>SolutionProjectInSolution.RelativePath</c> produces. While this is non-empty,
-    /// every solution-wide dotnet call runs against <see cref="BuildTargetPath"/> (a generated .slnf
-    /// listing only the loaded projects) instead of <see cref="CurrentSolutionPath"/>, and
-    /// <see cref="SolutionLoader"/> leaves those projects out of MSBuild evaluation entirely - which is
-    /// what makes a MAUI/Android head whose workloads aren't installed harmless.
+    /// The current solution's unloaded projects, as the solution lists them: backslash-separated paths
+    /// ('src\App\App.csproj', '..\Shared\Shared.csproj') compared case-insensitively - the form
+    /// <see cref="UnloadedProjectsStore"/> writes and <c>SolutionProjectInSolution.RelativePath</c>
+    /// produces. While this is non-empty, every solution-wide dotnet call runs against
+    /// <see cref="BuildTargetPath"/> (a generated .slnf listing only the loaded projects) instead of
+    /// <see cref="CurrentSolutionPath"/>, and <see cref="SolutionLoader"/> leaves those projects out of
+    /// MSBuild evaluation entirely - which is what makes a MAUI/Android head whose workloads aren't
+    /// installed harmless. Replaced, never mutated, so a background load can tell it was superseded.
     /// </summary>
     private IReadOnlySet<string> _unloadedProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -94,6 +95,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// Open Recent and drag-drop are independent, and loading takes a while) gives up instead of
     /// finishing last and winning.</summary>
     private int _solutionLoadGeneration;
+
+    /// <summary>Full solution loads currently running. While there is one, the tree on screen is about
+    /// to be replaced, so an unload or reload has to go through another full load.</summary>
+    private int _solutionLoadsInFlight;
 
     /// <summary>The solution whose C# workspace load (which waits for the package restore) hasn't
     /// finished yet - see RegisterNewFilesForAnalysisAsync.</summary>
@@ -1106,62 +1111,19 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
     }
 
-    /// <summary>Normalises a solution-relative project path to the one form compared throughout this
-    /// class: backslashes, no leading separator. Null for nothing usable.</summary>
-    private static string? NormalizeRelativePath(string? path) =>
-        string.IsNullOrWhiteSpace(path) ? null : path.Replace('/', '\\').TrimStart('\\');
-
-    /// <summary>
-    /// The store's paths as a set, dropping anything that could never be a project of this solution -
-    /// an absolute, UNC or '..'-escaping entry (a hand-edited or corrupted file is the realistic way
-    /// one appears), so it can never match a node or be written back as if it were a project path.
-    /// </summary>
-    private static HashSet<string> ToUnloadedSet(IReadOnlyList<string> projectPaths)
+    /// <summary>Whether the project file at <paramref name="projectPath"/> is one of the unloaded ones.
+    /// Compared as full paths: an entry may reach outside the solution directory ('..\Shared\...').</summary>
+    private bool IsUnloadedProjectPath(string projectPath)
     {
-        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var projectPath in projectPaths)
+        if (Path.GetDirectoryName(CurrentSolutionPath) is not { } solutionDirectory)
         {
-            if (NormalizeRelativePath(projectPath) is not { Length: > 0 } relativePath
-                || Path.IsPathRooted(relativePath)
-                || relativePath.Split('\\').Any(part => part is ".." or "."))
-            {
-                continue;
-            }
-
-            set.Add(relativePath);
+            return false;
         }
 
-        return set;
+        var fullPath = Path.GetFullPath(projectPath);
+        return _unloadedProjects.Any(entry => string.Equals(
+            Path.GetFullPath(entry, solutionDirectory), fullPath, StringComparison.OrdinalIgnoreCase));
     }
-
-    /// <summary>A project node's solution-relative path - what <see cref="_unloadedProjects"/> is keyed
-    /// by. Null for anything outside the solution directory, including the solution node itself.</summary>
-    private static string? SolutionRelativePathOf(SolutionTreeNode node, string solutionPath) =>
-        SolutionRelativePathOf(node.FullPath, solutionPath, node.SolutionRelativePath);
-
-    private static string? SolutionRelativePathOf(
-        string? projectPath, string solutionPath, string? knownRelativePath = null)
-    {
-        if (NormalizeRelativePath(knownRelativePath) is { Length: > 0 } fromNode)
-        {
-            return fromNode;
-        }
-
-        if (projectPath is null || Path.GetDirectoryName(solutionPath) is not { } solutionDirectory)
-        {
-            return null;
-        }
-
-        var relativePath = Path.GetRelativePath(solutionDirectory, projectPath);
-        return relativePath.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relativePath)
-            ? null
-            : NormalizeRelativePath(relativePath);
-    }
-
-    private bool IsUnloadedProjectPath(string projectPath) =>
-        CurrentSolutionPath is { } solutionPath
-        && SolutionRelativePathOf(projectPath, solutionPath) is { } relativePath
-        && _unloadedProjects.Contains(relativePath);
 
     /// <summary>True when at least one project of the current solution is unloaded - backs the
     /// Solution node's "Reload All Projects" enabled state.</summary>
@@ -1184,21 +1146,19 @@ public sealed partial class MainWindowViewModel : ObservableObject
         ChangeUnloadedProjectsAsync(project, unload: false);
 
     public Task ReloadAllProjectsAsync() =>
-        ApplyUnloadedProjectsAsync(new HashSet<string>(StringComparer.OrdinalIgnoreCase), "Reloading every unloaded project...");
+        ApplyUnloadedProjectsAsync(new HashSet<string>(UnloadedProjectsStore.PathComparer), "Reloading every unloaded project...");
 
     private Task ChangeUnloadedProjectsAsync(SolutionTreeNode project, bool unload)
     {
-        if (project.Kind != SolutionTreeNodeKind.Project
-            || CurrentSolutionPath is not { } solutionPath
-            || SolutionRelativePathOf(project, solutionPath) is not { } relativePath)
+        if (project is not { Kind: SolutionTreeNodeKind.Project, SolutionRelativePath: { } relativePath })
         {
             Output.AppendLine(
                 OutputPaneViewModel.SolutionChannel,
-                $"{project.Name} can't be {(unload ? "unloaded" : "reloaded")}: it is not a project inside the solution's folder.");
+                $"{project.Name} can't be {(unload ? "unloaded" : "reloaded")}: it is not a project of the open solution.");
             return Task.CompletedTask;
         }
 
-        var updated = new HashSet<string>(_unloadedProjects, StringComparer.OrdinalIgnoreCase);
+        var updated = new HashSet<string>(_unloadedProjects, UnloadedProjectsStore.PathComparer);
         if (unload ? !updated.Add(relativePath) : !updated.Remove(relativePath))
         {
             return Task.CompletedTask;
@@ -1208,9 +1168,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Saves the new unloaded list and reloads the solution with it. Refused while a build runs: the
-    /// build was started against the old list, and a reload swaps the filter and the C# workspace out
-    /// from under it. A save that fails still applies the change, for this session only.
+    /// Saves the new unloaded list and applies it to the open solution: only the projects that changed
+    /// are swapped in the tree (an unload at once, a reload when MSBuild has evaluated that project),
+    /// and the restore and C# workspace catch up in the background. Refused while a build runs: the
+    /// build was started against the old list, and this swaps the filter and the C# workspace out from
+    /// under it. A save that fails still applies the change, for this session only.
     /// </summary>
     private async Task ApplyUnloadedProjectsAsync(HashSet<string> unloadedProjects, string description)
     {
@@ -1242,7 +1204,149 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         Output.AppendLine(OutputPaneViewModel.SolutionChannel, description);
-        await LoadSolutionCoreAsync(solutionPath, clearOutput: false, unloadedOverride: state);
+
+        // A load still running read the old list, and would put its tree over this change - overtake it.
+        if (_solutionLoadsInFlight > 0 || _solutionRoot is not { } root)
+        {
+            await LoadSolutionCoreAsync(solutionPath, clearOutput: false, unloadedOverride: state);
+            return;
+        }
+
+        var previous = _unloadedProjects;
+        var current = UnloadedProjectsStore.CreateSet(state.Projects);
+        _unloadedProjects = current;
+
+        var projects = root.Children
+            .Where(n => n is { Kind: SolutionTreeNodeKind.Project, FullPath: not null, SolutionRelativePath: not null })
+            .ToList();
+
+        // Unloading evaluates nothing, so it shows straight away.
+        foreach (var project in projects.Where(p =>
+                     !previous.Contains(p.SolutionRelativePath!) && current.Contains(p.SolutionRelativePath!)))
+        {
+            SolutionExplorer.ReplaceProject(project, SolutionLoader.CreateUnloadedNode(project));
+            ReportUnloaded(project.SolutionRelativePath!);
+        }
+
+        var reloading = projects
+            .Where(p => previous.Contains(p.SolutionRelativePath!) && !current.Contains(p.SolutionRelativePath!))
+            .ToList();
+        var reloaded = new List<SolutionTreeNode>();
+        if (reloading.Count > 0)
+        {
+            var replacements = await Task.Run(() => SolutionLoader.ReloadProjects(reloading));
+
+            // A full load replaced the tree while that ran - it has published its own projects.
+            if (!ReferenceEquals(root, _solutionRoot))
+            {
+                return;
+            }
+
+            foreach (var (placeholder, replacement) in reloading.Zip(replacements))
+            {
+                // Skipped if unloaded again in the meantime, or already reloaded by a later request.
+                if (!_unloadedProjects.Contains(replacement.SolutionRelativePath!)
+                    && SolutionExplorer.ReplaceProject(placeholder, replacement))
+                {
+                    reloaded.Add(replacement);
+                    Output.AppendLine(
+                        OutputPaneViewModel.SolutionChannel,
+                        replacement.LoadError is { } error
+                            ? $"{replacement.SolutionRelativePath} failed to load: {error}"
+                            : $"{replacement.SolutionRelativePath} is loaded again.");
+                }
+            }
+        }
+
+        PublishChangedProjects(root, solutionPath, solutionDirectory, reloaded);
+    }
+
+    /// <summary>Everything a full load does with the project list, redone after an unload or reload
+    /// changed some of the projects in place.</summary>
+    private void PublishChangedProjects(
+        SolutionTreeNode root, string solutionPath, string solutionDirectory, IReadOnlyList<SolutionTreeNode> reloaded)
+    {
+        OnPropertyChanged(nameof(HasUnloadedProjects));
+
+        var solutionFilePaths = ShareProjectsWithCopilot(root);
+        var loadedProjects = LoadedProjectsOf(root);
+        MarkStartupProjects(loadedProjects);
+
+        SyncPublishProfiles();
+        NewItemCommand.NotifyCanExecuteChanged();
+        RunCommand.NotifyCanExecuteChanged();
+        StartDebuggingCommand.NotifyCanExecuteChanged();
+
+        _ = DiscoverTestsAsync(reloaded.Where(n => n.IsTestProject).ToList());
+        _ = DiscoverTasksAsync(solutionDirectory, solutionFilePaths);
+        _ = DiscoverConnectionsAsync(solutionDirectory, solutionFilePaths, loadedProjects);
+
+        StartRestoreAndWorkspaceLoad(solutionPath);
+    }
+
+    private void ReportUnloaded(string relativePath) =>
+        Output.AppendLine(
+            OutputPaneViewModel.SolutionChannel,
+            $"{relativePath} is unloaded - it is left out of builds, restores and IntelliSense until it is reloaded.");
+
+    /// <summary>Tells the copilot which projects and files the tree holds. Returns the file paths.</summary>
+    private List<string> ShareProjectsWithCopilot(SolutionTreeNode root)
+    {
+        // An unloaded project is not a build target, so it is not a test target, an item target or
+        // a connection-scan target either - the copilot's tools are told the same list the build
+        // target is resolved from, so build_solution and run_tests agree with the toolbar.
+        CopilotChat.SetUnloadedProjects(_unloadedProjects.ToList());
+        CopilotChat.SetTestProjects(root.Flatten()
+            .Where(n => n is { Kind: SolutionTreeNodeKind.Project, IsTestProject: true, IsUnloaded: false, FullPath: not null })
+            .Select(n => n.FullPath!)
+            .ToList());
+        var solutionFilePaths = root.Flatten()
+            .Where(n => n.Kind == SolutionTreeNodeKind.File && n.FullPath is not null)
+            .Select(n => n.FullPath!)
+            .ToList();
+        CopilotChat.SetIndexableFiles(solutionFilePaths);
+        CopilotChat.SetSolutionProjects(root.Flatten()
+            .Where(n => n is { Kind: SolutionTreeNodeKind.Project, FullPath: not null })
+            .Select(n => (n.FullPath!, n.TargetFramework, n.RootNamespace))
+            .ToList());
+
+        return solutionFilePaths;
+    }
+
+    /// <summary>An unloaded project has no evaluated MSBuild properties (no TargetFramework, no
+    /// RootNamespace) and cannot be built, so it takes no part in the startup or connection-scan
+    /// defaults.</summary>
+    private static List<SolutionTreeNode> LoadedProjectsOf(SolutionTreeNode root) =>
+        root.Flatten().Where(n => n is { Kind: SolutionTreeNodeKind.Project, IsUnloaded: false }).ToList();
+
+    private void MarkStartupProjects(IReadOnlyList<SolutionTreeNode> loadedProjects)
+    {
+        foreach (var project in loadedProjects)
+        {
+            project.IsStartupProject = project.FullPath is not null
+                && ActiveConfiguration?.Entries.Any(e => e.ProjectPath == project.FullPath && e.Action != StartupAction.None) == true;
+        }
+    }
+
+    private void StartRestoreAndWorkspaceLoad(string solutionPath)
+    {
+        // Default-on: only skipped if the user has explicitly turned it off in Settings.
+        var restoreOnLoad = !bool.TryParse(_appSettingsStore.Get(RestoreOnSolutionLoadSettingKey), out var savedRestore) || savedRestore;
+
+        // The Roslyn workspace load is deliberately sequenced to start only after the restore
+        // attempt (successful or not) finishes, not in parallel with it - loading an unrestored
+        // project into MSBuildWorkspace tends to produce a wall of false CS0246-style errors for
+        // every missing package reference, which would make the Error List momentarily useless.
+        // Still entirely fire-and-forget from here: neither path blocks solution load itself.
+        _roslynLoadPendingFor = solutionPath;
+        if (restoreOnLoad)
+        {
+            _ = NuGetRestoreThenLoadRoslynWorkspaceAsync(solutionPath, _unloadedProjects);
+        }
+        else
+        {
+            _ = LoadRoslynWorkspaceAsync(solutionPath, _unloadedProjects);
+        }
     }
 
     /// <summary>
@@ -1346,6 +1450,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         Output.AppendLine(OutputPaneViewModel.SolutionChannel, $"Loading {solutionPath}...");
+        _solutionLoadsInFlight++;
         try
         {
             // Read before anything is evaluated: the loader needs the unloaded list to leave those
@@ -1357,7 +1462,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 ?? (solutionDirectory is null
                     ? new UnloadedProjectsState([], true)
                     : UnloadedProjectsStore.Load(solutionDirectory));
-            var unloadedProjects = ToUnloadedSet(unloadedState.Projects);
+            var unloadedProjects = UnloadedProjectsStore.CreateSet(unloadedState.Projects);
 
             var root = await Task.Run(() => SolutionLoader.Load(
                 solutionPath, unloadedProjects.Count == 0 ? null : unloadedProjects));
@@ -1410,9 +1515,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             // a build failure or a missing IntelliSense is about to send someone looking for.
             foreach (var unloadedProjectPath in _unloadedProjects.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
             {
-                Output.AppendLine(
-                    OutputPaneViewModel.SolutionChannel,
-                    $"{unloadedProjectPath} is unloaded - it is left out of builds, restores and IntelliSense until it is reloaded.");
+                ReportUnloaded(unloadedProjectPath);
             }
 
             _warnedAboutNewFileAnalysis = false;
@@ -1434,30 +1537,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
             _mcpServerManager.SetSolutionDirectory(solutionDirectory);
             _ = _mcpServerManager.ReconnectAllAsync();
 
-            // An unloaded project is not a build target, so it is not a test target, an item target or
-            // a connection-scan target either - the copilot's tools are told the same list the build
-            // target is resolved from, so build_solution and run_tests agree with the toolbar.
-            CopilotChat.SetUnloadedProjects(_unloadedProjects.ToList());
-            CopilotChat.SetTestProjects(root.Flatten()
-                .Where(n => n is { Kind: SolutionTreeNodeKind.Project, IsTestProject: true, IsUnloaded: false, FullPath: not null })
-                .Select(n => n.FullPath!)
-                .ToList());
-            var solutionFilePaths = root.Flatten()
-                .Where(n => n.Kind == SolutionTreeNodeKind.File && n.FullPath is not null)
-                .Select(n => n.FullPath!)
-                .ToList();
-            CopilotChat.SetIndexableFiles(solutionFilePaths);
-            CopilotChat.SetSolutionProjects(root.Flatten()
-                .Where(n => n is { Kind: SolutionTreeNodeKind.Project, FullPath: not null })
-                .Select(n => (n.FullPath!, n.TargetFramework, n.RootNamespace))
-                .ToList());
-
-            var projects = root.Flatten().Where(n => n.Kind == SolutionTreeNodeKind.Project).ToList();
-
-            // An unloaded project has no evaluated MSBuild properties (no TargetFramework, no
-            // RootNamespace) and cannot be built, so it takes no part in the defaults below - neither
-            // as the startup project nor as a connection-scan target.
-            var loadedProjects = projects.Where(n => !n.IsUnloaded).ToList();
+            var solutionFilePaths = ShareProjectsWithCopilot(root);
+            var loadedProjects = LoadedProjectsOf(root);
 
             if (solutionDirectory is not null)
             {
@@ -1484,11 +1565,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 });
             }
 
-            foreach (var project in loadedProjects)
-            {
-                project.IsStartupProject = project.FullPath is not null
-                    && ActiveConfiguration?.Entries.Any(e => e.ProjectPath == project.FullPath && e.Action != StartupAction.None) == true;
-            }
+            MarkStartupProjects(loadedProjects);
 
             SyncPublishProfiles();
             RunCommand.NotifyCanExecuteChanged();
@@ -1507,27 +1584,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
             // Same posture: a plain config-file scan, nothing built or restored first.
             _ = DiscoverConnectionsAsync(solutionDirectory, solutionFilePaths, loadedProjects);
 
-            // Default-on: only skipped if the user has explicitly turned it off in Settings.
-            var restoreOnLoad = !bool.TryParse(_appSettingsStore.Get(RestoreOnSolutionLoadSettingKey), out var savedRestore) || savedRestore;
-
-            // The Roslyn workspace load is deliberately sequenced to start only after the restore
-            // attempt (successful or not) finishes, not in parallel with it - loading an unrestored
-            // project into MSBuildWorkspace tends to produce a wall of false CS0246-style errors for
-            // every missing package reference, which would make the Error List momentarily useless.
-            // Still entirely fire-and-forget from here: neither path blocks solution load itself.
-            _roslynLoadPendingFor = solutionPath;
-            if (restoreOnLoad)
-            {
-                _ = NuGetRestoreThenLoadRoslynWorkspaceAsync(solutionPath, _unloadedProjects);
-            }
-            else
-            {
-                _ = LoadRoslynWorkspaceAsync(solutionPath, _unloadedProjects);
-            }
+            StartRestoreAndWorkspaceLoad(solutionPath);
         }
         catch (Exception ex)
         {
             Output.AppendLine(OutputPaneViewModel.SolutionChannel, $"Failed to load solution: {ex.Message}");
+        }
+        finally
+        {
+            _solutionLoadsInFlight--;
         }
     }
 
@@ -1554,6 +1619,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private async Task NuGetRestoreThenLoadRoslynWorkspaceAsync(string solutionPath, IReadOnlySet<string> unloadedProjects)
     {
         await NuGetRestoreOnLoadAsync(solutionPath, unloadedProjects);
+
+        // An unload or reload during the restore has started its own. Carrying on would rewrite the
+        // solution filter with the old list, and could finish last.
+        if (!ReferenceEquals(unloadedProjects, _unloadedProjects))
+        {
+            return;
+        }
+
         await LoadRoslynWorkspaceAsync(solutionPath, unloadedProjects);
     }
 
@@ -1915,11 +1988,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     /// <summary>Fire-and-forget from BuildAsync/LoadSolutionAsync - a discovery failure must never
     /// break build/load result reporting, just get logged to Output.</summary>
-    private async Task DiscoverTestsAsync()
+    /// <param name="only">The projects to discover, or null for every test project in the tree.</param>
+    private async Task DiscoverTestsAsync(IReadOnlyList<SolutionTreeNode>? only = null)
     {
         try
         {
-            var testProjects = (_solutionRoot?.Flatten() ?? [])
+            var testProjects = only ?? (_solutionRoot?.Flatten() ?? [])
                 .Where(n => n.Kind == SolutionTreeNodeKind.Project && n.IsTestProject)
                 .ToList();
             await TestExplorer.DiscoverAsync(testProjects);

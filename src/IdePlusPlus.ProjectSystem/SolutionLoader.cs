@@ -69,6 +69,47 @@ public static class SolutionLoader
         return LoadCore(solutionPath, unloadedRelativePaths);
     }
 
+    /// <summary>
+    /// The placeholder that stands in for <paramref name="project"/> once it is unloaded. Nothing is
+    /// read from disk, so unloading one project of a large solution costs nothing - the others keep the
+    /// nodes they already have.
+    /// </summary>
+    public static SolutionTreeNode CreateUnloadedNode(SolutionTreeNode project) =>
+        CreateUnloadedNode(project.Name, project.FullPath!, project.SolutionRelativePath!);
+
+    /// <summary>
+    /// Evaluates just these projects again, for a reload: each comes back as a full project node, or
+    /// as a <see cref="SolutionTreeNode.LoadError"/> placeholder if it can't be evaluated. The nodes
+    /// passed in are not touched, so this can run off the UI thread.
+    /// </summary>
+    public static IReadOnlyList<SolutionTreeNode> ReloadProjects(IReadOnlyList<SolutionTreeNode> projects)
+    {
+        EnsureMSBuildRegistered();
+        return ReloadProjectsCore(projects);
+    }
+
+    private static List<SolutionTreeNode> ReloadProjectsCore(IReadOnlyList<SolutionTreeNode> projects)
+    {
+        using var projectCollection = new Microsoft.Build.Evaluation.ProjectCollection();
+
+        return projects
+            .Select(project =>
+            {
+                var node = LoadProjectOrFailure(
+                    project.Name, project.FullPath!, project.SolutionRelativePath!, projectCollection);
+                node.SortChildrenRecursively();
+                return node;
+            })
+            .ToList();
+    }
+
+    private static SolutionTreeNode CreateUnloadedNode(string projectName, string projectPath, string solutionRelativePath) =>
+        new(projectName, projectPath, SolutionTreeNodeKind.Project)
+        {
+            IsUnloaded = true,
+            SolutionRelativePath = solutionRelativePath,
+        };
+
     // Isolated in its own method (rather than inlined into Load) so its MSBuild type
     // references are only JIT-resolved once EnsureMSBuildRegistered has already run.
     private static SolutionTreeNode LoadCore(string solutionPath, IReadOnlySet<string>? unloadedRelativePaths)
@@ -101,43 +142,45 @@ public static class SolutionLoader
             {
                 // The whole point: no Project.FromFile, so nothing in the project's SDK or workload is
                 // imported and a project this machine cannot evaluate costs the tree nothing.
-                root.Children.Add(new SolutionTreeNode(
-                    projectInSolution.ProjectName, projectInSolution.AbsolutePath, SolutionTreeNodeKind.Project)
-                {
-                    IsUnloaded = true,
-                    SolutionRelativePath = solutionRelativePath,
-                });
+                root.Children.Add(CreateUnloadedNode(
+                    projectInSolution.ProjectName, projectInSolution.AbsolutePath, solutionRelativePath));
 
                 continue;
             }
 
-            try
-            {
-                var projectNode = LoadProject(
-                    projectInSolution.ProjectName,
-                    projectInSolution.AbsolutePath,
-                    solutionRelativePath,
-                    projectCollection);
-                root.Children.Add(projectNode);
-            }
-            catch (Exception ex) when (IsProjectLoadFailure(ex))
-            {
-                // One broken .csproj (invalid XML, a missing Import, an SDK this machine does not have)
-                // used to fail the entire solution load. It is now a placeholder that says what is wrong.
-                Serilog.Log.Warning(
-                    ex, "Could not load project {Project} - showing it as failed.", projectInSolution.AbsolutePath);
-
-                root.Children.Add(new SolutionTreeNode(
-                    projectInSolution.ProjectName, projectInSolution.AbsolutePath, SolutionTreeNodeKind.Project)
-                {
-                    LoadError = DescribeLoadError(ex),
-                    SolutionRelativePath = solutionRelativePath,
-                });
-            }
+            root.Children.Add(LoadProjectOrFailure(
+                projectInSolution.ProjectName,
+                projectInSolution.AbsolutePath,
+                solutionRelativePath,
+                projectCollection));
         }
 
         root.SortChildrenRecursively();
         return root;
+    }
+
+    private static SolutionTreeNode LoadProjectOrFailure(
+        string projectName,
+        string projectPath,
+        string solutionRelativePath,
+        Microsoft.Build.Evaluation.ProjectCollection projectCollection)
+    {
+        try
+        {
+            return LoadProject(projectName, projectPath, solutionRelativePath, projectCollection);
+        }
+        catch (Exception ex) when (IsProjectLoadFailure(ex))
+        {
+            // One broken .csproj (invalid XML, a missing Import, an SDK this machine does not have)
+            // used to fail the entire solution load. It is now a placeholder that says what is wrong.
+            Serilog.Log.Warning(ex, "Could not load project {Project} - showing it as failed.", projectPath);
+
+            return new SolutionTreeNode(projectName, projectPath, SolutionTreeNodeKind.Project)
+            {
+                LoadError = DescribeLoadError(ex),
+                SolutionRelativePath = solutionRelativePath,
+            };
+        }
     }
 
     private static bool IsProjectLoadFailure(Exception ex) =>

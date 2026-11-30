@@ -58,12 +58,15 @@ public sealed class UnloadedProjectsTests : IDisposable
     }
 
     [Fact]
-    public void TheStore_DropsPathsThatAreNotInsideTheSolution()
+    public void TheStore_KeepsProjectsListedOutsideTheSolutionFolder_AndDropsBlankEntries()
     {
         UnloadedProjectsStore.Save(
-            _solution.Directory, [@"Mobile\Mobile.csproj", @"..\Elsewhere\Other.csproj", @"C:\Abs\Abs.csproj"], showUnloaded: true);
+            _solution.Directory,
+            [@"Mobile\Mobile.csproj", "../Elsewhere/Other.csproj", @"D:\Abs\Abs.csproj", @"\\server\share\Net.csproj", " "],
+            showUnloaded: true);
 
-        UnloadedProjectsStore.Load(_solution.Directory).Projects.ShouldBe([@"Mobile\Mobile.csproj"]);
+        UnloadedProjectsStore.Load(_solution.Directory).Projects.ShouldBe(
+            [@"Mobile\Mobile.csproj", @"..\Elsewhere\Other.csproj", @"D:\Abs\Abs.csproj", @"\\server\share\Net.csproj"]);
     }
 
     [Fact]
@@ -102,6 +105,101 @@ public sealed class UnloadedProjectsTests : IDisposable
         mobile.LoadError.ShouldNotBeNull();
         mobile.DisplayName.ShouldBe("Mobile (load failed)");
         root.Children.Single(n => n.Name == "App").LoadError.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// A solution in its own folder lists its projects as '..\App\App.csproj', and a project on another
+    /// drive by its full path. Unloading one of those used to be dropped as "not inside the solution",
+    /// so the reload that followed brought it straight back.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AProjectOutsideTheSolutionFolder_StaysUnloaded(bool listedByFullPath)
+    {
+        var solutionPath = WriteSolutionInSubfolder(listedByFullPath);
+        var solutionDirectory = Path.GetDirectoryName(solutionPath)!;
+        var listed = SolutionLoader.Load(solutionPath).Children.Single(n => n.Name == "Mobile").SolutionRelativePath!;
+
+        UnloadedProjectsStore.Save(solutionDirectory, [listed], showUnloaded: true);
+        var unloaded = UnloadedProjectsStore.CreateSet(UnloadedProjectsStore.Load(solutionDirectory).Projects);
+        var root = SolutionLoader.Load(solutionPath, unloaded);
+        var target = SolutionBuildTarget.Resolve(solutionPath, unloaded.ToList());
+
+        try
+        {
+            root.Children.Single(n => n.Name == "Mobile").IsUnloaded.ShouldBeTrue();
+            root.Children.Single(n => n.Name == "App").IsUnloaded.ShouldBeFalse();
+            using var filter = JsonDocument.Parse(File.ReadAllText(target));
+            filter.RootElement.GetProperty("solution").GetProperty("projects").EnumerateArray()
+                .Select(p => Path.GetFileName(p.GetString())).ShouldBe(["App.csproj"]);
+        }
+        finally
+        {
+            Directory.Delete(SolutionBuildTarget.FilterDirectoryFor(solutionPath), recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TheFilter_OfASolutionWhoseProjectsAreBesideIt_BuildsWithDotnet()
+    {
+        _solution.WriteProjectFile("Mobile", UnbuildableProject);
+        var solutionPath = WriteSolutionInSubfolder(listedByFullPath: false);
+
+        var filter = SolutionBuildTarget.Resolve(solutionPath, [@"..\Mobile\Mobile.csproj"]);
+
+        try
+        {
+            filter.ShouldEndWith(".slnf");
+            var (exitCode, output) = await DotnetBuildAsync(filter);
+            exitCode.ShouldBe(0, output);
+            File.Exists(Path.Combine(_solution.Directory, "App", "bin", "Debug", "net10.0", "App.dll")).ShouldBeTrue(output);
+        }
+        finally
+        {
+            Directory.Delete(SolutionBuildTarget.FilterDirectoryFor(solutionPath), recursive: true);
+        }
+    }
+
+    // ---- Unloading and reloading one project of an open solution ----
+
+    [Fact]
+    public void ReloadingAProject_EvaluatesIt_AndGivesBackItsFiles()
+    {
+        var loaded = SolutionLoader.Load(_solution.SolutionPath).Children.Single(n => n.Name == "Mobile");
+
+        var placeholder = SolutionLoader.CreateUnloadedNode(loaded);
+        var reloaded = SolutionLoader.ReloadProjects([placeholder]).Single();
+
+        placeholder.IsUnloaded.ShouldBeTrue();
+        placeholder.Children.ShouldBeEmpty();
+        placeholder.SolutionRelativePath.ShouldBe(loaded.SolutionRelativePath);
+        reloaded.IsUnloaded.ShouldBeFalse();
+        reloaded.LoadError.ShouldBeNull();
+        reloaded.SolutionRelativePath.ShouldBe(loaded.SolutionRelativePath);
+        reloaded.Children.Select(n => n.Name).ShouldBe(loaded.Children.Select(n => n.Name));
+    }
+
+    [Fact]
+    public void ReloadingAProjectThatCannotBeEvaluated_ShowsItAsFailed()
+    {
+        var root = SolutionLoader.Load(_solution.SolutionPath, UnloadedProjectsStore.CreateSet([@"Mobile\Mobile.csproj"]));
+        _solution.WriteProjectFile("Mobile", UnbuildableProject);
+
+        var reloaded = SolutionLoader.ReloadProjects([root.Children.Single(n => n.Name == "Mobile")]).Single();
+
+        reloaded.LoadError.ShouldNotBeNull();
+        reloaded.IsUnloaded.ShouldBeFalse();
+    }
+
+    private string WriteSolutionInSubfolder(bool listedByFullPath)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_solution.Directory, "Solution")).FullName;
+        var projects = _solution.Projects.Select(p =>
+            $"""  <Project Path="{(listedByFullPath ? p.ProjectPath : $@"..\{p.SolutionRelativePath}")}" />""");
+        var solutionPath = Path.Combine(folder, "Beside.slnx");
+        File.WriteAllLines(solutionPath, ["<Solution>", .. projects, "</Solution>"]);
+        return solutionPath;
     }
 
     // ---- The build target ----

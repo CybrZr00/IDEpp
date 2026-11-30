@@ -5,7 +5,8 @@ using Xunit;
 
 namespace IdePlusPlus.Shell.Tests;
 
-/// <summary>The pane's "Show unloaded projects" toggle: a visibility change on the nodes, never a reload.</summary>
+/// <summary>The pane's "Show unloaded projects" toggle, and the in-place swap an unload or reload makes:
+/// neither rebuilds the tree.</summary>
 public sealed class SolutionExplorerPaneViewModelTests
 {
     private static (SolutionTreeNode Root, SolutionTreeNode Loaded, SolutionTreeNode Unloaded, SolutionTreeNode Failed) Tree()
@@ -48,5 +49,56 @@ public sealed class SolutionExplorerPaneViewModelTests
         pane.SetSolution(root);
 
         unloaded.IsHiddenByFilter.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void ReplacingAProject_SwapsOnlyThatNode_AndKeepsItsPlaceSelectionAndExpansion()
+    {
+        var (root, loaded, unloaded, failed) = Tree();
+        var pane = new SolutionExplorerPaneViewModel();
+        pane.SetSolution(root);
+        root.IsExpanded = true;
+        loaded.IsSelected = true;
+        loaded.IsExpanded = true;
+        var placeholder = new SolutionTreeNode("App", loaded.FullPath, SolutionTreeNodeKind.Project) { IsUnloaded = true };
+
+        pane.ReplaceProject(loaded, placeholder).ShouldBeTrue();
+
+        root.Children.ShouldBe([placeholder, unloaded, failed]);
+        placeholder.IsSelected.ShouldBeTrue();
+        placeholder.IsExpanded.ShouldBeTrue();
+        placeholder.IsHiddenByFilter.ShouldBeFalse();
+        root.IsExpanded.ShouldBeTrue("the rest of the tree is left as it was");
+        pane.RootNodes.ShouldBe([root]);
+    }
+
+    [Fact]
+    public void ReplacingAProject_AppliesTheToggleToTheNewNode()
+    {
+        var (root, loaded, unloaded, _) = Tree();
+        var pane = new SolutionExplorerPaneViewModel { ShowUnloadedProjects = false };
+        pane.SetSolution(root);
+        var placeholder = new SolutionTreeNode("App", loaded.FullPath, SolutionTreeNodeKind.Project) { IsUnloaded = true };
+        var reloaded = new SolutionTreeNode("Mobile", unloaded.FullPath, SolutionTreeNodeKind.Project);
+
+        pane.ReplaceProject(loaded, placeholder);
+        pane.ReplaceProject(unloaded, reloaded);
+
+        placeholder.IsHiddenByFilter.ShouldBeTrue();
+        reloaded.IsHiddenByFilter.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void ReplacingANodeThatIsNoLongerInTheTree_DoesNothing()
+    {
+        var (root, loaded, unloaded, failed) = Tree();
+        var pane = new SolutionExplorerPaneViewModel();
+        pane.SetSolution(root);
+        var stranger = new SolutionTreeNode("App", loaded.FullPath, SolutionTreeNodeKind.Project);
+
+        pane.ReplaceProject(stranger, new SolutionTreeNode("App", loaded.FullPath, SolutionTreeNodeKind.Project))
+            .ShouldBeFalse();
+
+        root.Children.ShouldBe([loaded, unloaded, failed]);
     }
 }
