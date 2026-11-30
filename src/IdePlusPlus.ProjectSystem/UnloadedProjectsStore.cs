@@ -7,7 +7,8 @@ namespace IdePlusPlus.ProjectSystem;
 /// What <see cref="UnloadedProjectsStore"/> persisted for one solution: the projects the user
 /// unloaded from the tree/build, and whether those projects are still shown in Solution Explorer.
 /// </summary>
-/// <param name="Projects">Solution-relative project paths, as written by the user's unload actions.</param>
+/// <param name="Projects">Project paths as the solution lists them - relative to the solution
+/// directory - as written by the user's unload actions.</param>
 /// <param name="ShowUnloaded">False when the user hid unloaded projects with the pane's toggle.</param>
 public sealed record UnloadedProjectsState(IReadOnlyList<string> Projects, bool ShowUnloaded)
 {
@@ -72,7 +73,7 @@ public static class UnloadedProjectsStore
 
             var stored = JsonSerializer.Deserialize<StoredFile>(File.ReadAllText(path), SerializerOptions);
             var projects = (stored?.UnloadedProjects ?? [])
-                .Where(IsValidRelativePath)
+                .Where(IsValidProjectPath)
                 .Select(p => NormalizeRelativePath(p!))
                 .ToList();
 
@@ -87,8 +88,8 @@ public static class UnloadedProjectsStore
     }
 
     /// <summary>Writes the solution's unloaded list. Only ever writes under
-    /// <c>&lt;solution&gt;\.ideplusplus\</c>, whatever paths are passed in (entries that are not
-    /// solution-relative, or that escape the solution directory, are dropped).</summary>
+    /// <c>&lt;solution&gt;\.ideplusplus\</c>, whatever paths are passed in: an entry is only ever
+    /// compared with the paths the solution lists, never written to.</summary>
     public static void Save(string solutionDirectory, IReadOnlyList<string> projects, bool showUnloaded)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(solutionDirectory);
@@ -96,7 +97,7 @@ public static class UnloadedProjectsStore
         var path = FilePath(solutionDirectory);
         var stored = new StoredFile(
             (projects ?? [])
-                .Where(IsValidRelativePath)
+                .Where(IsValidProjectPath)
                 .Select(p => NormalizeRelativePath(p!))
                 .ToList(),
             showUnloaded);
@@ -109,13 +110,12 @@ public static class UnloadedProjectsStore
         Save(solutionDirectory, state.Projects, state.ShowUnloaded);
 
     /// <summary>
-    /// The set form every consumer wants: a case- and separator-insensitive set of solution-relative
-    /// paths. Entries that are rooted, UNC or that step outside the solution directory ('..') are
-    /// dropped rather than kept as never-matching noise.
+    /// The set form every consumer wants: a case- and separator-insensitive set of project paths, as
+    /// the solution lists them. Blank entries are dropped.
     /// </summary>
     public static IReadOnlySet<string> CreateSet(IEnumerable<string>? relativePaths) =>
         new HashSet<string>(
-            (relativePaths ?? []).Where(IsValidRelativePath).Select(p => NormalizeRelativePath(p!)),
+            (relativePaths ?? []).Where(IsValidProjectPath).Select(p => NormalizeRelativePath(p!)),
             PathComparer);
 
     /// <summary>'src/App/App.csproj' and 'src\app\APP.csproj' normalise to the same string.</summary>
@@ -128,11 +128,22 @@ public static class UnloadedProjectsStore
             normalized = normalized[2..];
         }
 
-        return normalized.Trim('\\');
+        // A UNC path keeps its leading '\\' - without it, it names something else.
+        return normalized.StartsWith(@"\\", StringComparison.Ordinal)
+            ? normalized.TrimEnd('\\')
+            : normalized.Trim('\\');
     }
 
-    /// <summary>True for a path that names something inside the solution directory and nothing else -
-    /// no rooted/UNC paths, no '..' segments.</summary>
+    /// <summary>
+    /// True for anything a solution can list a project as. That is usually a path below the solution
+    /// directory, but a shared project beside it ('..\Shared\Shared.csproj') or on another drive is
+    /// just as much part of the solution, and must be as unloadable as any other.
+    /// </summary>
+    public static bool IsValidProjectPath(string? path) =>
+        !string.IsNullOrWhiteSpace(path) && NormalizeRelativePath(path).Length > 0;
+
+    /// <summary>True for a path that names something inside the solution directory (or, for a folder,
+    /// the project directory) and nothing else - no rooted/UNC paths, no '..' segments.</summary>
     public static bool IsValidRelativePath(string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
