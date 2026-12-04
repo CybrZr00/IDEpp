@@ -692,6 +692,7 @@
                 </MenuItem>
                 <MenuItem Header="_Open..." Command="{Binding OpenDocumentCommand}" />
                 <MenuItem Header="Open _Solution..." Command="{Binding OpenSolutionCommand}" />
+                <MenuItem Header="Open _Folder..." Command="{Binding OpenFolderCommand}" />
                 <MenuItem Header="_Save" Command="{Binding SaveCommand}" />
                 <MenuItem Header="Save _As..." Command="{Binding SaveAsCommand}" />
                 <MenuItem Header="Save A_ll" Command="{Binding SaveAllCommand}" />

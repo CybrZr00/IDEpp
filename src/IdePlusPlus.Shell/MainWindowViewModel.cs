@@ -1419,13 +1419,25 @@ public sealed partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private async Task OpenFolderAsync()
+    {
+        var dialog = new OpenFolderDialog { Title = "Open Folder" };
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        await LoadSolutionAsync(dialog.FolderName);
+    }
+
+    [RelayCommand]
     private Task OpenRecentSolutionAsync(string solutionPath) => LoadSolutionAsync(solutionPath);
 
     /// <summary>Reopens whatever solution was open last, if it still exists - called once from
     /// App.xaml.cs after the main window is shown.</summary>
     public async Task TryReopenLastSolutionOnStartupAsync()
     {
-        if (RecentSolutionsStore.Load().FirstOrDefault() is { } lastSolutionPath && File.Exists(lastSolutionPath))
+        if (RecentSolutionsStore.Load().FirstOrDefault() is { } lastSolutionPath && (File.Exists(lastSolutionPath) || Directory.Exists(lastSolutionPath)))
         {
             await LoadSolutionAsync(lastSolutionPath);
         }
@@ -1444,12 +1456,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         var generation = ++_solutionLoadGeneration;
 
+        // A folder opened without a solution is loaded under a virtual solution path inside it, so
+        // everything keyed on the solution's directory (copilot tools, git, history) works unchanged.
+        string? openedFolder = null;
+        if (Directory.Exists(solutionPath))
+        {
+            openedFolder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(solutionPath));
+            solutionPath = Path.Combine(openedFolder + Path.DirectorySeparatorChar, SolutionLoader.FolderWorkspaceMarker);
+        }
+
         if (clearOutput)
         {
             Output.Clear(OutputPaneViewModel.SolutionChannel);
         }
 
-        Output.AppendLine(OutputPaneViewModel.SolutionChannel, $"Loading {solutionPath}...");
+        Output.AppendLine(OutputPaneViewModel.SolutionChannel, $"Loading {openedFolder ?? solutionPath}...");
         _solutionLoadsInFlight++;
         try
         {
@@ -1459,13 +1480,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
             // with the empty state and warns instead of throwing.
             var solutionDirectory = Path.GetDirectoryName(solutionPath);
             var unloadedState = unloadedOverride
-                ?? (solutionDirectory is null
+                ?? (solutionDirectory is null || openedFolder is not null
                     ? new UnloadedProjectsState([], true)
                     : UnloadedProjectsStore.Load(solutionDirectory));
             var unloadedProjects = UnloadedProjectsStore.CreateSet(unloadedState.Projects);
 
-            var root = await Task.Run(() => SolutionLoader.Load(
-                solutionPath, unloadedProjects.Count == 0 ? null : unloadedProjects));
+            var root = await Task.Run(() => openedFolder is not null
+                ? SolutionLoader.LoadFolder(openedFolder)
+                : SolutionLoader.Load(solutionPath, unloadedProjects.Count == 0 ? null : unloadedProjects));
             if (generation != _solutionLoadGeneration)
             {
                 return;
@@ -1496,7 +1518,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             // C# workspace says it is loading - rather than answering from the previous solution -
             // until its restore-delayed load finishes.
             _scheduledAutomationService.SetSolutionDirectory(solutionDirectory);
-            _roslynWorkspaceService.SetExpectedSolution(solutionPath);
+            _roslynWorkspaceService.SetExpectedSolution(openedFolder is null ? solutionPath : null);
 
             // The unloaded list is the one the tree was just built from - adopted only once this load
             // is the current one, so an overtaken load can't leave its list behind.
@@ -1522,7 +1544,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             NewItemCommand.NotifyCanExecuteChanged();
             _ = RefreshNewItemShortcutsAsync(Path.GetDirectoryName(solutionPath));
 
-            var recentSolutions = RecentSolutionsStore.Touch(solutionPath);
+            var recentSolutions = RecentSolutionsStore.Touch(openedFolder ?? solutionPath);
             RecentSolutions.Clear();
             foreach (var recentSolutionPath in recentSolutions)
             {
@@ -1575,7 +1597,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
             // Best-effort: a solution opened in a fresh session has never been built by this
             // session, but may already have build output on disk from a prior one - so discovery
             // might still find real tests immediately. Not gated on success (see DiscoverTestsAsync).
-            _ = DiscoverTestsAsync();
+            if (openedFolder is null)
+            {
+                _ = DiscoverTestsAsync();
+            }
 
             // Unlike test discovery this needs nothing built - it is a JSON parse over files that
             // are already on disk (see PackageJsonReader).
@@ -1584,7 +1609,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
             // Same posture: a plain config-file scan, nothing built or restored first.
             _ = DiscoverConnectionsAsync(solutionDirectory, solutionFilePaths, loadedProjects);
 
-            StartRestoreAndWorkspaceLoad(solutionPath);
+            if (openedFolder is null)
+            {
+                StartRestoreAndWorkspaceLoad(solutionPath);
+            }
         }
         catch (Exception ex)
         {

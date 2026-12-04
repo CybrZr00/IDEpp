@@ -47,6 +47,54 @@ public static class SolutionLoader
         }
     }
 
+    /// <summary>Marker file name appended to a folder to make a path the rest of the shell can treat
+    /// as a "solution file": its directory is the folder. It is never read or created.</summary>
+    public const string FolderWorkspaceMarker = ".ideplusplus-folder";
+
+    private static readonly HashSet<string> SkippedFolderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".git", ".vs", "bin", "obj", "node_modules", ".svn", ".hg",
+    };
+
+    /// <summary>Builds a plain file tree for a folder opened without a solution. Needs no MSBuild.</summary>
+    public static SolutionTreeNode LoadFolder(string folderPath)
+    {
+        var name = Path.GetFileName(folderPath.TrimEnd('\\', '/'));
+        var root = new SolutionTreeNode(name.Length > 0 ? name : folderPath, folderPath, SolutionTreeNodeKind.Solution);
+        AddFolderContents(root, folderPath);
+        root.SortChildrenRecursively();
+        return root;
+    }
+
+    private static void AddFolderContents(SolutionTreeNode parent, string directory)
+    {
+        try
+        {
+            foreach (var sub in Directory.EnumerateDirectories(directory))
+            {
+                var name = Path.GetFileName(sub);
+                if (SkippedFolderNames.Contains(name)
+                    || (File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0)
+                {
+                    continue;
+                }
+
+                var node = new SolutionTreeNode(name, sub, SolutionTreeNodeKind.Folder);
+                parent.Children.Add(node);
+                AddFolderContents(node, sub);
+            }
+
+            foreach (var file in Directory.EnumerateFiles(directory))
+            {
+                parent.Children.Add(new SolutionTreeNode(Path.GetFileName(file), file, SolutionTreeNodeKind.File));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // An unreadable directory is left empty rather than failing the whole open.
+        }
+    }
+
     public static SolutionTreeNode Load(string solutionPath)
     {
         EnsureMSBuildRegistered();
