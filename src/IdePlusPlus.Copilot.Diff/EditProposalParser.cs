@@ -174,6 +174,14 @@ public sealed class EditProposalParser
             var file = node?["file"]?.GetValue<string>();
             var mode = node?["mode"]?.GetValue<string>();
             var newText = node?["new_text"]?.GetValue<string>();
+
+            // delete_file and move_file act on the file, not its content, so they have no new_text.
+            // Every other mode still needs one: without it the object is not finished arriving.
+            if (newText is null && EditOperation.IsFileOperationMode(mode))
+            {
+                newText = "";
+            }
+
             if (file is null || mode is null || newText is null)
             {
                 return null;
@@ -182,7 +190,8 @@ public sealed class EditProposalParser
             var startLine = node!["start_line"]?.GetValue<int>();
             var endLine = node["end_line"]?.GetValue<int>();
             var oldText = node["old_text"]?.GetValue<string>();
-            return new EditOperation(file, mode, startLine, endLine, newText, oldText);
+            var newPath = node["new_path"]?.GetValue<string>();
+            return new EditOperation(file, mode, startLine, endLine, newText, oldText, newPath);
         }
         catch (Exception)
         {

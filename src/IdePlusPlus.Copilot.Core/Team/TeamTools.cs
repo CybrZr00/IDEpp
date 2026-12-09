@@ -293,6 +293,8 @@ public static class TeamTools
         WorkspaceTools.ReadFile,
         WorkspaceTools.ListFiles,
         WorkspaceTools.SearchCodebase,
+        WorkspaceTools.SearchText,
+        WorkspaceTools.FindFiles,
         SymbolTools.FindSymbol,
         SymbolTools.FindReferences,
         DiagnosticTools.GetDiagnostics,

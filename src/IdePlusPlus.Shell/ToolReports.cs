@@ -101,47 +101,55 @@ internal static class ToolReports
         var report = new StringBuilder();
         var totals = (Passed: 0, Failed: 0, Skipped: 0);
         var failures = new List<TestResult>();
+        var anyResults = false;
+        var couldNotRun = false;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(testTimeout);
 
         foreach (var projectPath in projects)
         {
-            IReadOnlyList<TestResult> results;
+            var name = Path.GetFileNameWithoutExtension(projectPath);
+            TestRunOutcome outcome;
             try
             {
-                results = await testRunService.RunAsync(projectPath, filters, _ => { }, timeout.Token);
+                outcome = await testRunService.RunForOutcomeAsync(projectPath, filters, _ => { }, timeout.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                return (true,
-                    $"The test run was still going after {testTimeout.TotalMinutes:0} minutes and was stopped. "
-                    + "Narrow it with 'project' or 'filter'.");
+                // What finished before the timeout is still reported - throwing it away made a long
+                // run look like nothing had happened at all.
+                report.Append(
+                    $"\n{name}: still running after {testTimeout.TotalMinutes:0} minutes and was stopped; projects "
+                    + "after it were not run. Narrow it with project or filter.");
+                couldNotRun = true;
+                break;
             }
             catch (InvalidOperationException ex)
             {
                 return (true, ex.Message);
             }
 
-            var name = Path.GetFileNameWithoutExtension(projectPath);
-            if (results.Count == 0)
+            report.Append('\n').Append(DescribeProjectRun(name, outcome, filter));
+            if (outcome.Results.Count == 0)
             {
-                report.Append($"\n{name}: no tests ran (the project may have failed to build, or the filter matched nothing).");
+                couldNotRun |= outcome.ExitCode is not 0;
                 continue;
             }
 
-            var passed = results.Count(r => r.Outcome == TestOutcome.Passed);
-            var failed = results.Count(r => r.Outcome == TestOutcome.Failed);
-            var skipped = results.Count(r => r.Outcome == TestOutcome.Skipped);
-            totals = (totals.Passed + passed, totals.Failed + failed, totals.Skipped + skipped);
+            anyResults = true;
+            var results = outcome.Results;
+            totals = (totals.Passed + results.Count(r => r.Outcome == TestOutcome.Passed),
+                totals.Failed + results.Count(r => r.Outcome == TestOutcome.Failed),
+                totals.Skipped + results.Count(r => r.Outcome == TestOutcome.Skipped));
             failures.AddRange(results.Where(r => r.Outcome == TestOutcome.Failed));
-
-            report.Append($"\n{name}: {passed} passed, {failed} failed, {skipped} skipped.");
         }
 
-        var headline = totals.Failed == 0
-            ? $"All {totals.Passed} test(s) passed."
-            : $"{totals.Failed} test(s) FAILED, {totals.Passed} passed.";
+        var headline = totals.Failed > 0
+            ? $"{totals.Failed} test(s) FAILED, {totals.Passed} passed."
+            : totals.Passed + totals.Skipped == 0
+                ? "No tests ran."
+                : $"All {totals.Passed} test(s) passed.";
         if (totals.Skipped > 0)
         {
             headline += $" {totals.Skipped} skipped.";
@@ -161,7 +169,45 @@ internal static class ToolReports
             report.Append($"\n\n[{failures.Count - TestTools.MaxReportedFailures} more failure(s) not shown]");
         }
 
-        return (false, headline + report);
+        // Failing tests are a result, not a tool error. A run that produced nothing because it timed
+        // out or never got as far as a test is one.
+        return (!anyResults && couldNotRun, headline + report);
+    }
+
+    /// <summary>
+    /// One project's line in a run_tests report. An empty result used to be reported as "no tests ran
+    /// (the project may have failed to build, or the filter matched nothing)" - true of a broken build,
+    /// a filter typo and a timeout alike, so the model could not tell which to fix. The exit code tells
+    /// them apart: dotnet test exits 0 when a filter matches nothing.
+    /// </summary>
+    internal static string DescribeProjectRun(string projectName, TestRunOutcome outcome, string? filter)
+    {
+        var results = outcome.Results;
+        if (results.Count > 0)
+        {
+            var passed = results.Count(r => r.Outcome == TestOutcome.Passed);
+            var failed = results.Count(r => r.Outcome == TestOutcome.Failed);
+            var skipped = results.Count(r => r.Outcome == TestOutcome.Skipped);
+            return $"{projectName}: {passed} passed, {failed} failed, {skipped} skipped.";
+        }
+
+        if (outcome.ExitCode is not 0)
+        {
+            var raw = string.Join("\n", outcome.OutputTail);
+            if (raw.Length > BuildTools.MaxRawOutputChars)
+            {
+                raw = raw[^BuildTools.MaxRawOutputChars..];
+            }
+
+            var exit = outcome.ExitCode is { } code ? $"exit code {code}" : "exit code unknown";
+            return $"{projectName}: the run failed before any test reported a result ({exit}) - usually the test "
+                   + "project or something it references does not build, or another build holds its files. "
+                   + $"Output (tail):\n{raw}";
+        }
+
+        return string.IsNullOrWhiteSpace(filter)
+            ? $"{projectName}: contains no tests."
+            : $"{projectName}: no test matched the filter '{filter}'.";
     }
 
     /// <summary>Length reported from the original text, not the cut copy, so the notice says how

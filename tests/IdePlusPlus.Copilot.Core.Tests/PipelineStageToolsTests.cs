@@ -206,7 +206,8 @@ public sealed class PipelineStageToolsTests
 
         names.ShouldBe(
             [
-                "read_file", "list_files", "search_codebase", "find_symbol", "find_references", "get_diagnostics", "edit_file",
+                "read_file", "list_files", "search_codebase", "search_text", "find_files", "find_symbol", "find_references",
+                "get_diagnostics", "edit_file",
                 "git_status", "git_diff", "build_solution", "run_tests", "team_commit",
             ],
             ignoreOrder: true);

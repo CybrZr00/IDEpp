@@ -15,12 +15,20 @@ public static class GitTools
 {
     public const string DiffToolName = "git_diff";
     public const string StatusToolName = "git_status";
+    public const string LogToolName = "git_log";
+    public const string ShowToolName = "git_show";
+
+    /// <summary>A revision longer than this is not a revision anyone typed.</summary>
+    public const int MaxRevisionChars = 200;
 
     /// <summary>Diffs can be enormous - a cap keeps one call from consuming the whole context.</summary>
     public const int MaxOutputChars = 40_000;
 
+    public const int DefaultLogEntries = 20;
+    public const int MaxLogEntries = 100;
+
     public static bool IsGitTool(string toolName) =>
-        toolName is DiffToolName or StatusToolName;
+        toolName is DiffToolName or StatusToolName or LogToolName or ShowToolName;
 
     public static readonly ToolDefinition Diff = new(
         Name: DiffToolName,
@@ -50,5 +58,43 @@ public static class GitTools
             }
             """)!);
 
-    public static IReadOnlyList<ToolDefinition> All => [Diff, Status];
+    /// <summary>
+    /// History, so the model can find out why code is the way it is before changing it. A guard that
+    /// looks redundant is often the fix for a bug a commit message names, and removing it in a
+    /// "cleanup" brings the bug back.
+    /// </summary>
+    public static readonly ToolDefinition Log = new(
+        Name: LogToolName,
+        Description: "Show recent commit history of the open solution's git repository, newest first: short hash, " +
+                     "date, author and subject, plus the files each commit touched. Pass a path to see only the " +
+                     "commits that changed that file or folder - use it to learn why code looks the way it does " +
+                     "before changing something that seems redundant or odd.",
+        ParametersSchema: JsonNode.Parse("""
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Optional file or folder, relative to the solution directory. Omit for the whole repository." },
+                "maxCount": { "type": "integer", "description": "How many commits to show. Defaults to 20, at most 100." }
+              }
+            }
+            """)!);
+
+    /// <summary>git_log names a commit; this reads it. A subject line rarely says enough about why a
+    /// change was made - the full message and the diff together usually do.</summary>
+    public static readonly ToolDefinition Show = new(
+        Name: ShowToolName,
+        Description: "Show one commit of the open solution's git repository: its full message, the files it changed " +
+                     "and its diff. Use it after git_log to read why a change was made before undoing or reworking it.",
+        ParametersSchema: JsonNode.Parse("""
+            {
+              "type": "object",
+              "properties": {
+                "revision": { "type": "string", "description": "The commit to show: a hash from git_log, a branch name, or HEAD~N." },
+                "path": { "type": "string", "description": "Optional file or folder, relative to the solution directory, to limit the diff to. Omit for the whole commit." }
+              },
+              "required": ["revision"]
+            }
+            """)!);
+
+    public static IReadOnlyList<ToolDefinition> All => [Diff, Status, Log, Show];
 }

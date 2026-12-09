@@ -53,6 +53,28 @@ public sealed class TeamToolDispatcherTests : IDisposable
         File.ReadAllText(Path.Combine(_repo.RepositoryRoot, "Lib", "Class1.cs")).ShouldContain("Value => 1;");
     }
 
+    /// <summary>propose_edit deletes and moves files under the user's review; a worker has no such
+    /// review, so edit_file refuses both even though its schema never offers them.</summary>
+    [Theory]
+    [InlineData("delete_file")]
+    [InlineData("move_file")]
+    public async Task EditFile_DeleteOrMove_IsRefused_AndTheFileStays(string mode)
+    {
+        var (dispatcher, context, _) = await _repo.CreateWorkerAsync(1);
+
+        var (isError, text) = await dispatcher.ExecuteAsync(TeamTools.EditFileToolName, Args(new
+        {
+            file = "Lib/Class1.cs",
+            mode,
+            new_path = "Lib/Moved.cs",
+        }), CancellationToken.None);
+
+        isError.ShouldBeTrue();
+        text.ShouldContain("cannot delete or move");
+        File.Exists(Path.Combine(context.WorktreeRoot, "Lib", "Class1.cs")).ShouldBeTrue();
+        File.Exists(Path.Combine(context.WorktreeRoot, "Lib", "Moved.cs")).ShouldBeFalse();
+    }
+
     /// <summary>The worktree's .git file names the repository git uses; rewriting it would point
     /// every later git call somewhere else, hooks and all.</summary>
     [Theory]

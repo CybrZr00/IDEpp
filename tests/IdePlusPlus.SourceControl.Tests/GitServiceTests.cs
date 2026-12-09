@@ -368,6 +368,121 @@ public sealed class GitServiceTests : IDisposable
         success.ShouldBeFalse();
     }
 
+    // --- Log: what the copilot reads to learn why code is the way it is ---
+
+    [Fact]
+    public async Task GetLogAsync_ListsCommitsNewestFirst_WithSubjectAndTouchedFiles()
+    {
+        CommitInitialFile();
+        WriteFile("other.txt", "other");
+        RunGit("add", "other.txt");
+        RunGit("commit", "-m", "Add other");
+
+        var (success, output) = await _gitService.GetLogAsync(_repositoryDirectory);
+
+        success.ShouldBeTrue(output);
+        output.ShouldContain("Test User: Add other");
+        output.ShouldContain("A\tother.txt");
+        output.IndexOf("Add other", StringComparison.Ordinal)
+            .ShouldBeLessThan(output.IndexOf("Initial commit", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GetLogAsync_LimitedToAPath_ShowsOnlyCommitsThatTouchedIt()
+    {
+        CommitInitialFile();
+        WriteFile("other.txt", "other");
+        RunGit("add", "other.txt");
+        RunGit("commit", "-m", "Add other");
+
+        var (_, output) = await _gitService.GetLogAsync(_repositoryDirectory, "hello.txt");
+
+        output.ShouldContain("Initial commit");
+        output.ShouldNotContain("Add other");
+    }
+
+    [Fact]
+    public async Task GetLogAsync_HonoursMaxCount()
+    {
+        CommitInitialFile();
+        WriteFile("hello.txt", "second");
+        RunGit("commit", "-am", "Second");
+
+        var (_, output) = await _gitService.GetLogAsync(_repositoryDirectory, maxCount: 1);
+
+        output.ShouldContain("Second");
+        output.ShouldNotContain("Initial commit");
+    }
+
+    /// <summary>The path is model-chosen; one shaped like an option must stay a path.</summary>
+    [Fact]
+    public async Task GetLogAsync_APathThatLooksLikeAnOption_IsTreatedAsAPath()
+    {
+        CommitInitialFile();
+
+        var (success, output) = await _gitService.GetLogAsync(_repositoryDirectory, "--output=pwned.txt");
+
+        success.ShouldBeTrue(output);
+        output.ShouldBeEmpty();
+        File.Exists(Path.Combine(_repositoryDirectory, "pwned.txt")).ShouldBeFalse();
+    }
+
+    // --- Show: one commit's message and diff ---
+
+    [Fact]
+    public async Task GetShowAsync_ShowsTheCommitsSubjectAndDiff()
+    {
+        CommitInitialFile();
+        WriteFile("hello.txt", "second version");
+        RunGit("commit", "-am", "Rewrite hello because the first was wrong");
+
+        var (success, output) = await _gitService.GetShowAsync(_repositoryDirectory, "HEAD");
+
+        success.ShouldBeTrue(output);
+        output.ShouldContain("Rewrite hello because the first was wrong");
+        output.ShouldContain("-committed content");
+        output.ShouldContain("+second version");
+    }
+
+    [Fact]
+    public async Task GetShowAsync_LimitedToAPath_ExcludesOtherFiles()
+    {
+        CommitInitialFile();
+        WriteFile("hello.txt", "changed");
+        WriteFile("other.txt", "other");
+        RunGit("add", "-A");
+        RunGit("commit", "-m", "Two files");
+
+        var (success, output) = await _gitService.GetShowAsync(_repositoryDirectory, "HEAD", "hello.txt");
+
+        success.ShouldBeTrue(output);
+        output.ShouldContain("+changed");
+        output.ShouldNotContain("other.txt");
+    }
+
+    [Fact]
+    public async Task GetShowAsync_AnUnknownRevision_Fails()
+    {
+        CommitInitialFile();
+
+        var (success, output) = await _gitService.GetShowAsync(_repositoryDirectory, "no-such-branch");
+
+        success.ShouldBeFalse();
+        output.ShouldNotBeEmpty();
+    }
+
+    /// <summary>The revision is model-chosen: one shaped like an option must never act as one.</summary>
+    [Fact]
+    public async Task GetShowAsync_ARevisionThatLooksLikeAnOption_IsNotTreatedAsOne()
+    {
+        CommitInitialFile();
+
+        var (success, _) = await _gitService.GetShowAsync(_repositoryDirectory, "--output=pwned.txt");
+
+        success.ShouldBeFalse();
+        File.Exists(Path.Combine(_repositoryDirectory, "pwned.txt")).ShouldBeFalse();
+    }
+
     private void CommitInitialFile()
     {
         WriteFile("hello.txt", "committed content");

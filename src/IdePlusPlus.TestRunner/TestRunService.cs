@@ -32,7 +32,28 @@ public sealed class TestRunService
         }
     }
 
+    /// <summary>How many of the last output lines a <see cref="TestRunOutcome"/> keeps.</summary>
+    public const int OutputTailLines = 60;
+
+    /// <summary>The results alone. Throws OperationCanceledException when <paramref name="ct"/> stops
+    /// the run - see <see cref="RunForOutcomeAsync"/>.</summary>
     public async Task<IReadOnlyList<TestResult>> RunAsync(
+        string testProjectPath,
+        IReadOnlyList<string>? filterFullyQualifiedNames,
+        Action<string> onOutputLine,
+        CancellationToken ct = default) =>
+        (await RunForOutcomeAsync(testProjectPath, filterFullyQualifiedNames, onOutputLine, ct)).Results;
+
+    /// <summary>
+    /// Runs the tests and reports how the run ended: its results, exit code and output tail.
+    ///
+    /// A run stopped by <paramref name="ct"/> is killed and then throws OperationCanceledException.
+    /// It used to return an empty list instead - the .trx is only written when the run ends, so a
+    /// killed run never has one - and every caller's timeout branch was dead code: a timed-out run
+    /// read as "no tests ran", which a gate then treated as nothing to fail. A run stopped by
+    /// <see cref="Cancel"/> without the token still returns normally, as the Test Explorer expects.
+    /// </summary>
+    public async Task<TestRunOutcome> RunForOutcomeAsync(
         string testProjectPath,
         IReadOnlyList<string>? filterFullyQualifiedNames,
         Action<string> onOutputLine,
@@ -83,9 +104,29 @@ public sealed class TestRunService
                 startInfo.ArgumentList.Add(filter);
             }
 
+            var tail = new Queue<string>();
+            void Record(string? line)
+            {
+                if (line is null)
+                {
+                    return;
+                }
+
+                lock (tail)
+                {
+                    tail.Enqueue(line);
+                    if (tail.Count > OutputTailLines)
+                    {
+                        tail.Dequeue();
+                    }
+                }
+
+                onOutputLine(line);
+            }
+
             using var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
-            process.OutputDataReceived += (_, e) => { if (e.Data is not null) onOutputLine(e.Data); };
-            process.ErrorDataReceived += (_, e) => { if (e.Data is not null) onOutputLine(e.Data); };
+            process.OutputDataReceived += (_, e) => Record(e.Data);
+            process.ErrorDataReceived += (_, e) => Record(e.Data);
 
             // Created before Start so assignment can happen as soon as possible afterwards - see
             // ProcessJob for the race that narrows but cannot fully close. Disposing it at the end
@@ -109,6 +150,7 @@ public sealed class TestRunService
             // WaitForExitAsync only stops awaiting; without this the token left `dotnet test`
             // running. Callers had to know to call Cancel() themselves, which a timeout path is
             // exactly the sort of place to forget.
+            var cancelled = false;
             using (ct.Register(Cancel))
             {
                 try
@@ -117,8 +159,8 @@ public sealed class TestRunService
                 }
                 catch (OperationCanceledException)
                 {
-                    // Killed by the registration above; fall through and report whatever the run
-                    // managed to write to the .trx before it stopped.
+                    // Killed by the registration above. Thrown below, once the state is cleared.
+                    cancelled = true;
                 }
             }
 
@@ -131,7 +173,32 @@ public sealed class TestRunService
                 }
             }
 
-            return File.Exists(trxFilePath) ? TrxParser.Parse(trxFilePath) : [];
+            if (cancelled)
+            {
+                throw new OperationCanceledException(ct);
+            }
+
+            // The no-argument wait drains the redirected output, so the tail is complete.
+            await process.WaitForExitAsync(CancellationToken.None);
+
+            int? exitCode;
+            try
+            {
+                exitCode = process.ExitCode;
+            }
+            catch (InvalidOperationException)
+            {
+                exitCode = null;
+            }
+
+            List<string> outputTail;
+            lock (tail)
+            {
+                outputTail = [.. tail];
+            }
+
+            var results = File.Exists(trxFilePath) ? TrxParser.Parse(trxFilePath) : [];
+            return new TestRunOutcome(results, exitCode, outputTail);
         }
         finally
         {

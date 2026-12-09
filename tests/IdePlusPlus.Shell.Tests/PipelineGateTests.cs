@@ -31,17 +31,19 @@ public sealed class PipelineGateTests : IDisposable
     private string Class1Path => Path.Combine(_repo.RepositoryRoot, "Lib", "Class1.cs");
 
     private async Task<(RunWorkspace Workspace, PipelineGate Gate)> OpenAsync(
-        Func<IReadOnlyList<string>, string, CancellationToken, Task<DotnetRunResult>>? runDotnet = null)
+        Func<IReadOnlyList<string>, string, CancellationToken, Task<DotnetRunResult>>? runDotnet = null,
+        TimeSpan? testTimeout = null)
     {
         var workspace = new RunWorkspace(
             _repo.TeamGit, Path.Combine(_repo.Root, "ultra"), "g1", _repo.RepositoryRoot, Path.Combine(_repo.RepositoryRoot, "Scratch.slnx"), _ => long.MaxValue / 2);
         _opened.Add(workspace);
         await workspace.OpenAsync(null, 0, CancellationToken.None);
-        return (workspace, new PipelineGate(workspace, new SemaphoreSlim(2), "Debug", runDotnet));
+        return (workspace, new PipelineGate(workspace, new SemaphoreSlim(2), "Debug", runDotnet, testTimeout: testTimeout));
     }
 
-    /// <summary>A test project beside Lib, in the solution, with one test that passes and - if asked - one that fails.</summary>
-    private string AddTestProject(bool includeFailingTest)
+    /// <summary>A test project beside Lib, in the solution, with one test that passes and - if asked - one that fails,
+    /// and one that sleeps for a minute.</summary>
+    private string AddTestProject(bool includeFailingTest, bool includeSlowTest = false)
     {
         File.WriteAllText(Path.Combine(_repo.RepositoryRoot, "Scratch.slnx"),
             """<Solution><Project Path="Lib/Lib.csproj" /><Project Path="Tests/Tests.csproj" /></Solution>""");
@@ -66,6 +68,7 @@ public sealed class PipelineGateTests : IDisposable
         File.WriteAllText(Path.Combine(directory, "ClassTests.cs"),
             "using Xunit;\r\npublic class ClassTests\r\n{\r\n    [Fact]\r\n    public void Passes() => Assert.Equal(1, new Class1().Value);\r\n"
             + (includeFailingTest ? "\r\n    [Fact]\r\n    public void Fails() => Assert.Equal(2, new Class1().Value);\r\n" : "")
+            + (includeSlowTest ? "\r\n    [Fact]\r\n    public void Sleeps() => System.Threading.Thread.Sleep(60_000);\r\n" : "")
             + "}\r\n");
         return Path.Combine(directory, "Tests.csproj");
     }
@@ -194,6 +197,22 @@ public sealed class PipelineGateTests : IDisposable
         (result.TestsPassed, result.TestsFailed).ShouldBe((1, 0));
         result.Ok.ShouldBeTrue();
         GateFindings.From(result).ShouldBeEmpty();
+    }
+
+    /// <summary>A run the gate's timeout stops has not passed. The test runner used to hand back an empty result for it, so
+    /// the gate's own "still going" branch never fired and the run came out as a "no tests ran" note.</summary>
+    [Fact]
+    public async Task ATestRunThatOutlastsItsTimeout_FailsTheGate_AndSaysItWasStopped()
+    {
+        var testProject = AddTestProject(includeFailingTest: false, includeSlowTest: true);
+        var (workspace, gate) = await OpenAsync(testTimeout: TimeSpan.FromSeconds(15));
+
+        var result = await gate.RunAsync(new GateRequest(workspace.Start, [testProject], []), CancellationToken.None);
+
+        result.BuildOk.ShouldBeTrue(result.BuildSummary);
+        result.Ok.ShouldBeFalse();
+        result.TestsRan.ShouldBeTrue(result.TestNote);
+        result.FailedTests.ShouldHaveSingleItem().Message.ShouldNotBeNull().ShouldContain("still going");
     }
 
     // ---- Conformity ----

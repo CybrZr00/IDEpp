@@ -264,6 +264,8 @@ public sealed class TeamToolDispatcher
             case WorkspaceTools.ReadFileToolName:
             case WorkspaceTools.ListFilesToolName:
             case WorkspaceTools.SearchCodebaseToolName:
+            case WorkspaceTools.SearchTextToolName:
+            case WorkspaceTools.FindFilesToolName:
             case SymbolTools.FindSymbolToolName:
             case SymbolTools.FindReferencesToolName:
             case DiagnosticTools.GetDiagnosticsToolName:
@@ -784,6 +786,13 @@ public sealed class TeamToolDispatcher
     {
         var file = arguments?["file"]?.GetValue<string>();
         var mode = arguments?["mode"]?.GetValue<string>();
+
+        // edit_file's schema never offers these, but a model that knows propose_edit may try them.
+        if (EditOperation.IsFileOperationMode(mode))
+        {
+            return (true, "edit_file cannot delete or move files in a team run; leave the file and say so in your report.");
+        }
+
         var newText = arguments?["new_text"]?.GetValue<string>();
         if (file is null || mode is null || newText is null)
         {

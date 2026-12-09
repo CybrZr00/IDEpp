@@ -113,6 +113,15 @@ public sealed partial class EditProposalViewModel : ObservableObject
     /// file the user already had open is theirs and is never closed on their behalf.</summary>
     public DocumentViewModel? ReviewDocument => _openedForReview ? _attachedDocument : null;
 
+    /// <summary>A delete_file or move_file rather than a change to the file's content.</summary>
+    public bool IsFileOperation => _operation?.IsFileOperation == true;
+
+    public bool IsDeleteFile => _operation?.IsDeleteFile == true;
+
+    /// <summary>Held back from Auto Mode and from Accept All: an edit that removes most of its file,
+    /// and every delete - a deleted file is gone from the editor too, so nobody would notice it.</summary>
+    public bool RequiresIndividualReview => IsLargeDeletion || IsDeleteFile;
+
     /// <summary>Called once the target file has been opened/focused in the editor - pushes this
     /// proposal's diff into that document's editor tab, docked above the code. Accept()/Reject() call
     /// RefreshEditorAndStatus() again once decided, so the panel there stays in sync with the
@@ -323,6 +332,12 @@ public sealed partial class EditProposalViewModel : ObservableObject
 
         _originalContentSnapshot = _applicationService.GetCurrentContent(_fullPath);
 
+        if (_operation.IsFileOperation)
+        {
+            CompleteFileOperation();
+            return;
+        }
+
         // A range that doesn't fit the file is refused here rather than diffed. Previously it was
         // clamped, so the proposal that reached this point - and the diff the user reviewed - was
         // already the truncated version.
@@ -354,6 +369,51 @@ public sealed partial class EditProposalViewModel : ObservableObject
               + "what you intended, say so and propose a smaller edit."
             : $"Waiting for the user to accept or reject this edit to {_operation.FilePath}. "
               + "Nothing has been written yet.";
+
+        IsComplete = true;
+        RefreshEditorAndStatus();
+    }
+
+    /// <summary>
+    /// A delete or move, reviewed like any other edit. Refused on arrival when it cannot happen - a
+    /// missing file, unsaved changes, a destination that is taken - the same way a bad range is, so
+    /// there is never an Accept button for something that would only fail.
+    /// </summary>
+    private void CompleteFileOperation()
+    {
+        var operation = _operation!;
+        if (_applicationService.CheckFileOperation(operation, _fullPath!, _workspaceDirectory, out _) is { } refusal)
+        {
+            IsComplete = true;
+            IsDecided = true;
+            DecisionText = $"Refused - {refusal}";
+            ToolResultText = $"Not applied: {refusal}";
+            RefreshEditorAndStatus();
+            return;
+        }
+
+        _linesBefore = CountLines(_originalContentSnapshot!);
+        if (operation.IsDeleteFile)
+        {
+            var diff = DiffComputer.Compute(_originalContentSnapshot!, "");
+            DiffLines = new ObservableCollection<DiffLine>(diff);
+            _removedLines = _linesBefore;
+            _linesAfter = 0;
+            ChangeSummary = $"Delete {operation.FilePath} ({_linesBefore} lines)";
+            IsLargeDeletion = _linesBefore > 0;
+            ToolResultText =
+                $"Not applied yet: deleting {operation.FilePath} always waits for the user to accept or reject it. "
+                + "Nothing has been deleted yet.";
+        }
+        else
+        {
+            DiffLines = [];
+            _linesAfter = _linesBefore;
+            ChangeSummary = $"Move {operation.FilePath} -> {operation.NewPath}";
+            ToolResultText =
+                $"Waiting for the user to accept or reject moving {operation.FilePath} to {operation.NewPath}. "
+                + "Nothing has been moved yet.";
+        }
 
         IsComplete = true;
         RefreshEditorAndStatus();
@@ -453,13 +513,21 @@ public sealed partial class EditProposalViewModel : ObservableObject
         // already written the file itself - and saving the closed tab's buffer would put the old text
         // straight back over it.
         if (result == ApplyResult.Applied && _openedForReview && _attachedDocument is { } document
-            && _applicationService.IsOpen(document))
+            && _applicationService.IsOpen(document) && !_operation!.IsFileOperation)
         {
             _applicationService.SaveDocument(document);
         }
 
         WasApplied = result == ApplyResult.Applied;
         IsDecided = true;
+
+        if (_operation!.IsFileOperation)
+        {
+            DescribeFileOperationOutcome(result, failureDetail);
+            RefreshEditorAndStatus();
+            return;
+        }
+
         DecisionText = result switch
         {
             ApplyResult.Applied => "Accepted",
@@ -484,6 +552,29 @@ public sealed partial class EditProposalViewModel : ObservableObject
                 + "Re-read it and send the edit again against its current contents.",
         };
         RefreshEditorAndStatus();
+    }
+
+    /// <summary>The decision and the model's tool result for a delete or move, worded for a file rather
+    /// than a line range.</summary>
+    private void DescribeFileOperationOutcome(ApplyResult result, string? failureDetail)
+    {
+        var operation = _operation!;
+        var verb = operation.IsDeleteFile ? "deleted" : "moved";
+        (DecisionText, ToolResultText) = result switch
+        {
+            ApplyResult.Applied when operation.IsDeleteFile =>
+                ("Deleted", $"Deleted {FilePath}; a copy was kept at {FilePath}.bak."),
+            ApplyResult.Applied =>
+                ("Moved", $"Moved {FilePath} to {operation.NewPath}. Use the new path from now on."),
+            ApplyResult.OutsideWorkspace =>
+                ("Refused - the path is outside the open solution.",
+                 $"Not {verb}: {failureDetail ?? "the path is outside the open solution directory."}"),
+            ApplyResult.Conflict =>
+                ("Couldn't apply - the file changed since this was proposed.",
+                 $"Not {verb}: {FilePath} changed after this was proposed. {failureDetail} Re-read it and decide again."),
+            _ =>
+                ($"Refused - {failureDetail}", $"Not {verb}: {failureDetail}"),
+        };
     }
 
     [RelayCommand(CanExecute = nameof(CanDecide))]

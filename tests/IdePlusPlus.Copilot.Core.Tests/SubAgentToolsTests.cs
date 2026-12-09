@@ -14,6 +14,8 @@ public class SubAgentToolsTests
     [InlineData(WorkspaceTools.ReadFileToolName)]
     [InlineData(WorkspaceTools.ListFilesToolName)]
     [InlineData(WorkspaceTools.SearchCodebaseToolName)]
+    [InlineData(WorkspaceTools.SearchTextToolName)]
+    [InlineData(WorkspaceTools.FindFilesToolName)]
     [InlineData(SymbolTools.FindSymbolToolName)]
     [InlineData(SymbolTools.FindReferencesToolName)]
     [InlineData(DiagnosticTools.GetDiagnosticsToolName)]
@@ -27,7 +29,7 @@ public class SubAgentToolsTests
     {
         // Guards against a silent addition just as much as a silent removal - if this needs to
         // change, it should change here deliberately, with the count updated alongside it.
-        SubAgentTools.AllowedTools.Count.ShouldBe(6);
+        SubAgentTools.AllowedTools.Count.ShouldBe(8);
     }
 
     [Theory]
@@ -39,6 +41,8 @@ public class SubAgentToolsTests
     [InlineData(BuildTools.BuildToolName)]
     [InlineData(TestTools.RunTestsToolName)]
     [InlineData(GitTools.DiffToolName)]
+    [InlineData(GitTools.LogToolName)]
+    [InlineData(GitTools.ShowToolName)]
     [InlineData(SubAgentTools.InvestigateParallelToolName)]
     public void AllowedTools_ExcludesAnythingNotReadOnlyOrThatCouldRecurse(string toolName)
     {

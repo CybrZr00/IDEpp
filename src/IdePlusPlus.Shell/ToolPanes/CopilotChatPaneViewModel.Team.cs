@@ -794,9 +794,26 @@ public sealed partial class CopilotChatPaneViewModel
                 continue;
             }
 
+            // Offered for review like any other change. Only when the file is still as the run found
+            // it: a delete would take edits the user made since with it, and the team never saw those.
             if (change.Kind == TeamFileChangeKind.Deleted)
             {
-                notProposed.Add($"`{change.RelativePath}` - deleted by the team; delete it yourself if you agree");
+                if (!File.Exists(fullPath) && !_editApplicationService.IsOpen(fullPath))
+                {
+                    continue; // Already gone - there is nothing left to propose.
+                }
+
+                var before = await _teamGit.GetFileAtAsync(result.RepositoryRoot, result.SnapshotCommit, change.RelativePath, cancellationToken) ?? "";
+                if (SameText(_editApplicationService.GetCurrentContent(fullPath), before))
+                {
+                    proposals.Add((new EditOperation(relativeToSolution, EditOperation.DeleteFileMode, null, null, ""),
+                        "Deleted by the Ultra team run."));
+                }
+                else
+                {
+                    notProposed.Add($"`{change.RelativePath}` - deleted by the team, but you changed it since the run started - delete it yourself if you agree");
+                }
+
                 continue;
             }
 

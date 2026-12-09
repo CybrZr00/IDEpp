@@ -28,8 +28,12 @@ public class BuiltInToolsTests
         names.ShouldContain(WorkspaceTools.ReadFileToolName);
         names.ShouldContain(WorkspaceTools.ListFilesToolName);
         names.ShouldContain(WorkspaceTools.SearchCodebaseToolName);
+        names.ShouldContain(WorkspaceTools.SearchTextToolName);
+        names.ShouldContain(WorkspaceTools.FindFilesToolName);
         names.ShouldContain(GitTools.DiffToolName);
         names.ShouldContain(GitTools.StatusToolName);
+        names.ShouldContain(GitTools.LogToolName);
+        names.ShouldContain(GitTools.ShowToolName);
         names.ShouldContain(SaveTools.SaveFilesToolName);
         names.ShouldContain(BuildTools.BuildToolName);
         names.ShouldContain(PublishTools.PublishToolName);
@@ -103,6 +107,13 @@ public class BuiltInToolsTests
             tool.Description.ShouldNotBeNullOrWhiteSpace();
             tool.ParametersSchema["type"]!.GetValue<string>().ShouldBe("object");
         }
+    }
+
+    [Fact]
+    public void GitShow_IsOfferedAndRoutesAsBuiltIn()
+    {
+        BuiltInTools.All.ShouldContain(t => t.Name == GitTools.ShowToolName);
+        BuiltInTools.IsBuiltIn(GitTools.ShowToolName).ShouldBeTrue();
     }
 
     [Fact]

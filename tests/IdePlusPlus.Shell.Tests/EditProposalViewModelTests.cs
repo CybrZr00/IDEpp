@@ -459,4 +459,71 @@ public class EditProposalViewModelTests : IDisposable
 
         EditorServices.DiffPreview.CurrentFor(document).ShouldBeSameAs(newerPanel);
     }
+
+    // ---- delete_file and move_file ----
+
+    [Fact]
+    public void ADelete_NeedsItsOwnReview_AndAcceptingItRemovesTheFile()
+    {
+        var path = WriteFile("Old.cs", "a\nb\nc");
+        var document = _workspace.Open(path)!;
+        var proposal = Complete(new EditOperation("Old.cs", EditOperation.DeleteFileMode, null, null, ""), _root);
+        proposal.ShowInEditor(document, openedForReview: true);
+
+        proposal.IsDecided.ShouldBeFalse();
+        proposal.RequiresIndividualReview.ShouldBeTrue();
+        proposal.ChangeSummary.ShouldBe("Delete Old.cs (3 lines)");
+
+        proposal.AcceptCommand.Execute(null);
+
+        proposal.WasApplied.ShouldBeTrue(proposal.ToolResultText);
+        proposal.DecisionText.ShouldBe("Deleted");
+        proposal.ToolResultText.ShouldContain("Old.cs.bak");
+        File.Exists(path).ShouldBeFalse();
+        _workspace.OpenDocuments.ShouldNotContain(document);
+    }
+
+    [Fact]
+    public void AMove_AcceptingItMovesTheFile_AndTheModelIsToldTheNewPath()
+    {
+        var path = WriteFile("Old.cs", "class Old { }");
+        var proposal = Complete(new EditOperation("Old.cs", EditOperation.MoveFileMode, null, null, "", null, "Sub/New.cs"), _root);
+
+        proposal.RequiresIndividualReview.ShouldBeFalse();
+        proposal.ChangeSummary.ShouldBe("Move Old.cs -> Sub/New.cs");
+        proposal.DiffLines.ShouldBeEmpty();
+
+        proposal.AcceptCommand.Execute(null);
+
+        proposal.WasApplied.ShouldBeTrue(proposal.ToolResultText);
+        proposal.DecisionText.ShouldBe("Moved");
+        proposal.ToolResultText.ShouldContain("Sub/New.cs");
+        File.Exists(path).ShouldBeFalse();
+        File.ReadAllText(Path.Combine(_root, "Sub", "New.cs")).ShouldBe("class Old { }");
+    }
+
+    [Fact]
+    public void ADeleteOfAMissingFile_IsRefusedOnArrival_WithAcceptDisabled()
+    {
+        var proposal = Complete(new EditOperation("Nope.cs", EditOperation.DeleteFileMode, null, null, ""), _root);
+
+        proposal.IsDecided.ShouldBeTrue();
+        proposal.AcceptCommand.CanExecute(null).ShouldBeFalse();
+        proposal.ToolResultText.ShouldContain("does not exist");
+    }
+
+    [Fact]
+    public void AMoveOntoAnExistingFile_IsRefusedOnArrival_WithAcceptDisabled()
+    {
+        WriteFile("Old.cs", "old");
+        WriteFile("New.cs", "taken");
+
+        var proposal = Complete(new EditOperation("Old.cs", EditOperation.MoveFileMode, null, null, "", null, "New.cs"), _root);
+
+        proposal.IsDecided.ShouldBeTrue();
+        proposal.AcceptCommand.CanExecute(null).ShouldBeFalse();
+        proposal.ToolResultText.ShouldContain("already exists");
+        File.ReadAllText(Path.Combine(_root, "New.cs")).ShouldBe("taken");
+    }
 }
+
