@@ -59,7 +59,7 @@ public sealed class HeadlessConfig
     public string EffectiveDataRoot => string.IsNullOrWhiteSpace(DataRoot) ? DefaultDataRoot : DataRoot!;
 
     public string EffectiveWorktreeRoot =>
-        string.IsNullOrWhiteSpace(WorktreeRoot) ? System.IO.Path.Combine(EffectiveDataRoot, "wt") : WorktreeRoot!;
+        string.IsNullOrWhiteSpace(WorktreeRoot) ? System.IO.Path.Combine(EffectiveDataRoot, "worktrees") : WorktreeRoot!;
 
     private static readonly JsonSerializerOptions Json = new()
     {

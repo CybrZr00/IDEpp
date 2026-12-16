@@ -23,7 +23,8 @@ public static class ProcessRunner
         TimeSpan timeout,
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, string>? environment = null,
-        int maxOutputChars = 400_000)
+        int maxOutputChars = 400_000,
+        string? rawArguments = null)
     {
         var info = new ProcessStartInfo(fileName)
         {
@@ -37,9 +38,16 @@ public static class ProcessRunner
             StandardErrorEncoding = Utf8,
         };
 
-        foreach (var argument in arguments)
+        if (rawArguments is not null)
         {
-            info.ArgumentList.Add(argument);
+            info.Arguments = rawArguments;
+        }
+        else
+        {
+            foreach (var argument in arguments)
+            {
+                info.ArgumentList.Add(argument);
+            }
         }
 
         // Nothing here may wait for a person at a console or keep a build node alive holding the worktree open.
@@ -132,6 +140,14 @@ public static class ProcessRunner
 
         return new ProcessResult(timedOut ? -1 : process.ExitCode, text, timedOut);
     }
+
+    /// <summary>
+    /// Runs a command line a person wrote (a workspace check) through cmd.exe exactly as written. Not through
+    /// <see cref="ProcessStartInfo.ArgumentList"/>: its quoting is for programs that parse arguments the C way, and cmd.exe
+    /// doesn't, so a check with a quoted path would arrive mangled. With /s cmd.exe strips only the outer pair added here.
+    /// </summary>
+    public static Task<ProcessResult> RunShellAsync(string command, string workingDirectory, TimeSpan timeout, CancellationToken cancellationToken) =>
+        RunAsync("cmd.exe", [], workingDirectory, timeout, cancellationToken, rawArguments: $"/d /s /c \"{command}\"");
 
     /// <summary>The last <paramref name="maxChars"/> characters, marked when cut.</summary>
     public static string Tail(string text, int maxChars) =>

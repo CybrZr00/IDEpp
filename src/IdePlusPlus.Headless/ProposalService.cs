@@ -398,7 +398,7 @@ public sealed partial class ProposalService
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 proposal.Checks.RemoveAll(c => c.Command == command);
-                var check = await ProcessRunner.RunAsync("cmd.exe", ["/d", "/c", command], proposal.Worktree, CheckTimeout, deadline.Token);
+                var check = await ProcessRunner.RunShellAsync(command, proposal.Worktree, CheckTimeout, deadline.Token);
                 proposal.Checks.Add(new CheckResult(command, check.Succeeded, ProcessRunner.Tail(check.Output, 3000)));
             }
 
