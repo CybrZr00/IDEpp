@@ -136,7 +136,18 @@ public sealed class WorkerToolbox
         }
 
         var exists = File.Exists(fullPath);
-        var (current, bom, crlf) = exists ? ReadText(fullPath!) : ("", false, false);
+        string current;
+        bool bom, crlf;
+        try
+        {
+            (current, bom, crlf) = exists ? ReadText(fullPath!) : ("", false, false);
+        }
+        catch (DecoderFallbackException)
+        {
+            return (true, $"{file} isn't UTF-8 (an ANSI or UTF-16 file, as some VBA exports are), so editing it here would corrupt its "
+                          + "non-ASCII characters. Leave it, and say under 'unresolved' what it needs.");
+        }
+
         string result;
         switch (mode)
         {
@@ -191,12 +202,14 @@ public sealed class WorkerToolbox
         return (false, exists ? $"Edited {file} ({before} -> {after} lines)." : $"Created {file} ({after} lines).");
     }
 
-    /// <summary>The text with '\n' line endings, whether it had a UTF-8 BOM, and whether it used CRLF.</summary>
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>The text with '\n' line endings, whether it had a UTF-8 BOM, and whether it used CRLF. Throws on bytes that aren't UTF-8.</summary>
     private static (string Text, bool Bom, bool Crlf) ReadText(string path)
     {
         var bytes = File.ReadAllBytes(path);
         var bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
-        var text = Encoding.UTF8.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
+        var text = StrictUtf8.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
         var crlf = text.Contains("\r\n", StringComparison.Ordinal);
         return (text.Replace("\r\n", "\n"), bom, crlf);
     }

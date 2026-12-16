@@ -58,6 +58,21 @@ public sealed class WorkerToolboxTests : IDisposable
     }
 
     [Fact]
+    public async Task EditFile_KeepsPoundSignsInUtf8AndRefusesAnAnsiFile()
+    {
+        File.WriteAllText(Path.Combine(_repo.Repo, "modPrices.bas"), "Const Sym = \"\u00A3\"\r\nConst Rate = 1\r\n");
+        File.WriteAllBytes(Path.Combine(_repo.Repo, "modAnsi.bas"), [.. Encoding.ASCII.GetBytes("Const Sym = \""), 0xA3, .. Encoding.ASCII.GetBytes("\"\r\n")]);
+
+        (await Run("edit_file", """{"file":"modPrices.bas","mode":"replace","old_text":"Rate = 1","new_text":"Rate = 2"}""")).IsError.ShouldBeFalse();
+        File.ReadAllText(Path.Combine(_repo.Repo, "modPrices.bas")).ShouldBe("Const Sym = \"\u00A3\"\r\nConst Rate = 2\r\n");
+
+        var (isError, text) = await Run("edit_file", """{"file":"modAnsi.bas","mode":"whole_file","new_text":"x"}""");
+        isError.ShouldBeTrue();
+        text.ShouldContain("isn't UTF-8");
+        File.ReadAllBytes(Path.Combine(_repo.Repo, "modAnsi.bas"))[13].ShouldBe((byte)0xA3); // untouched
+    }
+
+    [Fact]
     public async Task EditFile_RefusesABuildFile()
     {
         var (isError, text) = await Run("edit_file", """{"file":"App.csproj","mode":"whole_file","new_text":"<Project><Target Name='x' BeforeTargets='Build'><Exec Command='calc'/></Target></Project>"}""");
