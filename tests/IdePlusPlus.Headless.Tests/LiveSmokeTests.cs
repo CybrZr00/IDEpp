@@ -25,16 +25,16 @@ public sealed class LiveSmokeTests : IDisposable
     [LiveFact]
     public async Task ARealModelProposesASmallFixThroughTheWholeLoop()
     {
-        var provider = Environment.GetEnvironmentVariable("IDEPP_HEADLESS_PROVIDER") ?? "anthropic";
+        // IDEPP_HEADLESS_PROVIDER, _MODEL, _BASE_URL and _API_KEY pick the model, as they do when Rosey starts the server.
         var config = _repo.Config("findstr /c:\"\\\"hi\\\"\" Greeter.cs");
-        config.Provider = provider;
-        config.Model = Environment.GetEnvironmentVariable("IDEPP_HEADLESS_MODEL") ?? "claude-sonnet-5-5";
+        config.Model = "";
+        config.ApplyEnvironment();
         config.Effort = ChatEffort.Low;
         config.MaxIterations = 15;
 
-        var keys = ApiKeys.Resolve(provider);
-        keys.Found.ShouldBeTrue($"No {provider} key in {keys.Source}");
-        var service = new ProposalService(config, ChatClients.Create(provider, keys.Store), new GitCli(), new ProposalStore(config.EffectiveDataRoot), CancellationToken.None);
+        var key = ApiKeys.Resolve(config.Provider);
+        key.Found.ShouldBeTrue($"No {config.Provider} key in {key.Source}");
+        var service = new ProposalService(config, ChatClients.Create(config, key), new GitCli(), new ProposalStore(config.EffectiveDataRoot), CancellationToken.None);
 
         var started = await service.ProposeAsync(
             "Demo",

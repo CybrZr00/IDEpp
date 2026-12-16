@@ -19,7 +19,7 @@ public static class Doctor
         HeadlessConfig config;
         try
         {
-            config = HeadlessConfig.Load(configPath);
+            config = HeadlessConfig.Load(configPath).ApplyEnvironment();
             Pass("config read");
         }
         catch (Exception ex)
@@ -33,14 +33,20 @@ public static class Doctor
             Fail(problem);
         }
 
-        var keys = ApiKeys.Resolve(config.Provider);
-        if (keys.Found)
+        Note($"worker model: {config.Provider} {config.Model}{(config.Provider == "openai" ? $" at {config.BaseUrl}" : "")}");
+        var key = ApiKeys.Resolve(config.Provider);
+        if (key.Found)
         {
-            Pass($"{config.Provider} API key found in {keys.Source}");
+            Pass($"{config.Provider} API key found in {key.Source}");
+        }
+        else if (config.Provider == "openai")
+        {
+            Note("no API key for the openai provider: fine for a local server, not for a gateway.");
         }
         else
         {
-            Fail($"No {config.Provider} API key. Set the {ApiKeys.EnvironmentVariable(config.Provider)} environment variable for this Windows user, "
+            var variable = ApiKeys.ProviderVariable(config.Provider) ?? ApiKeys.HeadlessVariable;
+            Fail($"No {config.Provider} API key. Set the {variable} environment variable for this Windows user, "
                  + $"or run: IdePlusPlus.Headless.exe set-key {config.Provider}");
         }
 
@@ -56,7 +62,12 @@ public static class Doctor
         else if (gh.Output.StartsWith("Could not start", StringComparison.Ordinal)) Note("GitHub CLI (gh) not installed: open_pull_request won't work, push_fix still will.");
         else Note("GitHub CLI is not signed in (gh auth login): open_pull_request won't work until it is.");
 
-        foreach (var workspace in config.Workspaces.Where(w => Directory.Exists(w.Path)))
+        foreach (var workspace in config.Workspaces.Where(WorkspaceCloner.NeedsClone))
+        {
+            Note($"workspace {workspace.Name}: {workspace.Path} isn't there yet; the server clones it from {workspace.Remote} when it starts.");
+        }
+
+        foreach (var workspace in config.Workspaces.Where(w => Directory.Exists(w.Path) && !WorkspaceCloner.NeedsClone(w)))
         {
             output.WriteLine($"Workspace {workspace.Name} ({workspace.Path})");
             var top = await new GitCli().RunAsync(workspace.Path, timeout.Token, "rev-parse", "--show-toplevel");

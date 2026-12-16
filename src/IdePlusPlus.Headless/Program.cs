@@ -1,8 +1,5 @@
-using System.Net;
 using System.Reflection;
-using IdePlusPlus.Copilot.Anthropic;
 using IdePlusPlus.Copilot.Core;
-using IdePlusPlus.Copilot.OpenRouter;
 using IdePlusPlus.Headless;
 using IdePlusPlus.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,7 +9,7 @@ using ModelContextProtocol.Protocol;
 
 // IdePlusPlus.Headless.exe mcp      [--config <path>]   stdio MCP server (what Rosey starts)
 // IdePlusPlus.Headless.exe doctor   [--config <path>]   checks the setup and says what is missing
-// IdePlusPlus.Headless.exe set-key  anthropic|openrouter  stores an API key from stdin, DPAPI-protected for this Windows user
+// IdePlusPlus.Headless.exe set-key  anthropic|deepseek|openrouter|openai  stores an API key from stdin, DPAPI-protected for this Windows user
 
 var command = args.FirstOrDefault()?.ToLowerInvariant() ?? "help";
 var configPath = OptionValue(args, "--config") ?? HeadlessConfig.DefaultConfigPath;
@@ -43,7 +40,7 @@ static async Task<int> RunMcpAsync(string configPath, string[] args)
     HeadlessConfig config;
     try
     {
-        config = HeadlessConfig.Load(configPath);
+        config = HeadlessConfig.Load(configPath).ApplyEnvironment();
     }
     catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or System.Text.Json.JsonException)
     {
@@ -58,17 +55,26 @@ static async Task<int> RunMcpAsync(string configPath, string[] args)
     builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
     builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
-    var keys = ApiKeys.Resolve(config.Provider);
+    if (config.Problems() is { Count: > 0 } problems)
+    {
+        // Still start: list_workspaces reports these, which tells the user more than a server that won't connect.
+        Console.Error.WriteLine("Setup problems: " + string.Join(" ", problems));
+    }
+
+    var key = ApiKeys.Resolve(config.Provider);
+    var clones = new WorkspaceCloner(config);
     builder.Services.AddSingleton(config);
     builder.Services.AddSingleton(new GitCli());
     builder.Services.AddSingleton(new ProposalStore(config.EffectiveDataRoot));
-    builder.Services.AddSingleton(ChatClients.Create(config.Provider, keys.Store));
+    builder.Services.AddSingleton(clones);
+    builder.Services.AddSingleton(ChatClients.Create(config, key));
     builder.Services.AddSingleton(sp => new ProposalService(
         config,
         sp.GetRequiredService<IChatClient>(),
         sp.GetRequiredService<GitCli>(),
         sp.GetRequiredService<ProposalStore>(),
-        sp.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping));
+        sp.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping,
+        clones));
 
     builder.Services
         .AddMcpServer(options =>
@@ -89,6 +95,7 @@ static async Task<int> RunMcpAsync(string configPath, string[] args)
     using var host = builder.Build();
     var proposals = host.Services.GetRequiredService<ProposalService>();
     proposals.RecoverInterrupted();
+    clones.StartMissing(host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
     await host.RunAsync();
     await proposals.DrainAsync(TimeSpan.FromSeconds(3));
     return 0;
@@ -96,17 +103,14 @@ static async Task<int> RunMcpAsync(string configPath, string[] args)
 
 static int SetKey(string? provider)
 {
-    var name = provider?.ToLowerInvariant() switch
+    provider = provider?.Trim().ToLowerInvariant();
+    if (provider is null || !HeadlessConfig.Providers.Contains(provider))
     {
-        "anthropic" => AnthropicChatClient.ApiKeySettingName,
-        "openrouter" => OpenRouterChatClient.ApiKeySettingName,
-        _ => null,
-    };
-    if (name is null)
-    {
-        Console.Error.WriteLine("Usage: IdePlusPlus.Headless.exe set-key anthropic|openrouter   (then paste the key and press Enter)");
+        Console.Error.WriteLine($"Usage: IdePlusPlus.Headless.exe set-key {string.Join('|', HeadlessConfig.Providers)}   (then paste the key and press Enter)");
         return 2;
     }
+
+    var name = ApiKeys.SettingName(provider);
 
     // Read from stdin, never the command line, so the key stays out of shell history and process listings.
     Console.Error.Write($"Paste the {provider} API key and press Enter: ");
@@ -126,67 +130,4 @@ static string? OptionValue(string[] args, string name)
 {
     var index = Array.FindIndex(args, a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase));
     return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
-}
-
-namespace IdePlusPlus.Headless
-{
-    /// <summary>Where the provider's API key comes from: an environment variable first, then IDE++'s own DPAPI store.</summary>
-    internal sealed record ApiKeys(SecureSettingsStore Store, string Source, bool Found)
-    {
-        public static string EnvironmentVariable(string provider) =>
-            provider == "openrouter" ? "OPENROUTER_API_KEY" : "ANTHROPIC_API_KEY";
-
-        public static string SettingName(string provider) =>
-            provider == "openrouter" ? OpenRouterChatClient.ApiKeySettingName : AnthropicChatClient.ApiKeySettingName;
-
-        public static ApiKeys Resolve(string provider)
-        {
-            var variable = EnvironmentVariable(provider);
-            var fromEnvironment = Environment.GetEnvironmentVariable(variable);
-            if (!string.IsNullOrWhiteSpace(fromEnvironment))
-            {
-                // The provider clients read their key from a SecureSettingsStore. Give them one of their own, kept in
-                // memory: the file it writes on SetSecret is deleted at once, so the key never stays on disk.
-                var temp = Path.Combine(Path.GetTempPath(), $"idepp-headless-{Guid.NewGuid():N}.json");
-                var store = new SecureSettingsStore(temp);
-                store.SetSecret(SettingName(provider), fromEnvironment.Trim());
-                try
-                {
-                    File.Delete(temp);
-                }
-                catch (IOException)
-                {
-                    // DPAPI-protected and in the user's own temp folder; nothing more to do.
-                }
-
-                return new ApiKeys(store, $"the {variable} environment variable", true);
-            }
-
-            var saved = new SecureSettingsStore();
-            return new ApiKeys(saved, "IDE++'s secret store (%LOCALAPPDATA%\\IdePlusPlus\\secrets.json)",
-                !string.IsNullOrWhiteSpace(saved.GetSecret(SettingName(provider))));
-        }
-    }
-
-    internal static class ChatClients
-    {
-        public static IChatClient Create(string provider, SecureSettingsStore store)
-        {
-            // Same shape as the IDE++ app's client: no overall timeout (a long reasoning turn streams for minutes; the
-            // providers have their own idle timeouts), but a short connect timeout so a dead network fails fast.
-            var http = new HttpClient(new SocketsHttpHandler
-            {
-                ConnectTimeout = TimeSpan.FromSeconds(15),
-                AutomaticDecompression = DecompressionMethods.All,
-                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
-            })
-            {
-                Timeout = Timeout.InfiniteTimeSpan,
-            };
-
-            return provider == "openrouter"
-                ? new OpenRouterChatClient(http, store)
-                : new AnthropicChatClient(http, store);
-        }
-    }
 }

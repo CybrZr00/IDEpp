@@ -12,11 +12,13 @@ Roslyn, so there are no symbol or diagnostics tools: the worker finds code by te
 ```
 IdePlusPlus.Headless.exe mcp [--config <path>]      stdio MCP server (what Rosey starts)
 IdePlusPlus.Headless.exe doctor [--config <path>]   checks the setup and says what to fix
-IdePlusPlus.Headless.exe set-key anthropic          stores an API key typed on stdin (DPAPI, this Windows user)
+IdePlusPlus.Headless.exe set-key <provider>         stores an API key typed on stdin (DPAPI, this Windows user)
 ```
 
 The default config is `%LOCALAPPDATA%\IdePlusPlus\headless\headless.json`. Build it with
-`dotnet publish src/IdePlusPlus.Headless/IdePlusPlus.Headless.csproj -c Release -o <folder>`; it needs the .NET 10 runtime.
+`dotnet publish src/IdePlusPlus.Headless/IdePlusPlus.Headless.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o <folder>`,
+so the PCs that run it need no .NET runtime. Rosey installs it from a share and writes the config herself; see
+RRS.RoseyUI/docs/developer-hat/SETUP.md in the FamRestApi repository.
 
 ## Config
 
@@ -32,6 +34,8 @@ The default config is `%LOCALAPPDATA%\IdePlusPlus\headless\headless.json`. Build
     {
       "Name": "FamRestApi",
       "Path": "C:\\RoseyWork\\FamRestApi",
+      "Remote": "https://rrs0003.redrose.local:8079/tfs/VB.NET/_git/FamRestApi_git",
+      "RemoteGitConfig": [ "http.https://rrs0003.redrose.local:8079.allowNTLMAuth=true" ],
       "BaseRef": "origin/master",
       "Checks": [ "dotnet build FamRestApi/FamRestApi.csproj -nologo -v:q" ],
       "AllowBuildFileEdits": false
@@ -40,8 +44,18 @@ The default config is `%LOCALAPPDATA%\IdePlusPlus\headless\headless.json`. Build
 }
 ```
 
-- `Provider` is `anthropic` or `openrouter`. The key comes from `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` if set, otherwise
-  from IDE++'s own secret store (`set-key`, or Tools > Settings in the IDE++ app).
+- `Provider` is `anthropic`, `deepseek`, `openrouter` or `openai`. `openai` means any OpenAI-compatible endpoint and needs
+  `BaseUrl`, the address `/chat/completions` is added to (usually ending `/v1`). `Model` defaults to `claude-sonnet-5-5` for
+  anthropic and `deepseek-v4-pro` for deepseek; the others must name one.
+- The app that starts the server can choose for the user: `IDEPP_HEADLESS_PROVIDER`, `IDEPP_HEADLESS_MODEL` and
+  `IDEPP_HEADLESS_BASE_URL` override the config, and the key is the first of `IDEPP_HEADLESS_API_KEY`, the provider's own
+  variable (`ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`) and IDE++'s secret store (`set-key`).
+- `Remote`, when set, is cloned into `Path` in the background the first time the server starts and finds no folder there.
+  The workspace's tools say "still being cloned" until it is done; a failed clone is tried again two minutes later.
+  `RemoteGitConfig` entries are passed to the clone with `--config`, so they also stay in that clone for later fetches and
+  pushes.
+- If git has no `user.name`/`user.email` for the user, apply_fix commits as `IDEPP_HEADLESS_GIT_NAME`/`_EMAIL`, or the
+  Windows account.
 - `Path` is a clone kept for this. Proposals never edit it; each gets a worktree under `WorktreeRoot`.
 - `BaseRef` is what a proposal starts from. An `origin/...` ref is fetched first.
 - `Checks` are command lines a person wrote, run through `cmd /s /c` in the worktree after the worker hands in. The model
@@ -85,6 +99,7 @@ endings normalised. It covers everything on the branch since the base, committed
 
 ## Tests
 
-`tests/IdePlusPlus.Headless.Tests`: config, the write guard, edit_file, the store, the hash, the process runner, and
+`tests/IdePlusPlus.Headless.Tests`: config, providers (key order, the OpenAI-compatible client), background clones, the write guard, edit_file, the store, the hash, the process runner, and
 end-to-end runs against a temp git repo with a scripted model. One test starts the real exe over stdio and checks each tool's
-annotations. `LiveSmokeTests` calls the real provider and runs only with `IDEPP_HEADLESS_LIVE=1`.
+annotations. `LiveSmokeTests` calls the real provider and runs only with `IDEPP_HEADLESS_LIVE=1`; the `IDEPP_HEADLESS_*`
+variables above pick which one.
