@@ -29,7 +29,11 @@ public static class WriteGuard
         var root = Path.GetFullPath(worktreeRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var relative = Path.GetRelativePath(root, fullPath);
         var segments = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        if (relative.Contains(':') || relative.Contains('~') || segments.Any(s => s.EndsWith('.') || s.EndsWith(' ')))
+
+        // Windows drops a trailing dot or space while resolving a path, so the name as given is checked as well as the result.
+        var given = file.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (relative.Contains(':') || file.LastIndexOf(':') > 1 || relative.Contains('~') || file.Contains('~')
+            || segments.Concat(given).Any(s => s is not ("" or "." or "..") && (s.EndsWith('.') || s.EndsWith(' '))))
         {
             return (null, $"Refused: '{file}' uses a form of path Windows can read as a different file (a '~' short name, "
                           + "a ':' stream, or a name ending in a dot or space). Use the file's ordinary name.");

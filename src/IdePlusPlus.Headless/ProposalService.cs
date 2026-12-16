@@ -149,6 +149,24 @@ public sealed partial class ProposalService
         return Get(id);
     }
 
+    /// <summary>
+    /// On shutdown the worker has already been told to stop; this gives it a moment to record where it got to before
+    /// the process ends. Rosey allows a stdio server five seconds to exit before it kills it.
+    /// </summary>
+    public async Task DrainAsync(TimeSpan wait)
+    {
+        Job? job;
+        lock (_gate)
+        {
+            job = _job;
+        }
+
+        if (job is { Run.IsCompleted: false })
+        {
+            await Task.WhenAny(job.Run, Task.Delay(wait));
+        }
+    }
+
     public bool IsRunning(string id)
     {
         lock (_gate)

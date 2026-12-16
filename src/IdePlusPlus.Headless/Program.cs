@@ -87,8 +87,10 @@ static async Task<int> RunMcpAsync(string configPath, string[] args)
         .WithTools<HeadlessTools>();
 
     using var host = builder.Build();
-    host.Services.GetRequiredService<ProposalService>().RecoverInterrupted();
+    var proposals = host.Services.GetRequiredService<ProposalService>();
+    proposals.RecoverInterrupted();
     await host.RunAsync();
+    await proposals.DrainAsync(TimeSpan.FromSeconds(3));
     return 0;
 }
 

@@ -14,6 +14,7 @@
     <Project Path="src/IdePlusPlus.Copilot.OpenRouter/IdePlusPlus.Copilot.OpenRouter.csproj" />
     <Project Path="src/IdePlusPlus.Debug/IdePlusPlus.Debug.csproj" />
     <Project Path="src/IdePlusPlus.Editor/IdePlusPlus.Editor.csproj" />
+    <Project Path="src/IdePlusPlus.Headless/IdePlusPlus.Headless.csproj" />
     <Project Path="src/IdePlusPlus.Infrastructure/IdePlusPlus.Infrastructure.csproj" />
     <Project Path="src/IdePlusPlus.NuGet/IdePlusPlus.NuGet.csproj" />
     <Project Path="src/IdePlusPlus.PluginContracts/IdePlusPlus.PluginContracts.csproj" />
@@ -42,6 +43,7 @@
     <Project Path="tests/IdePlusPlus.Copilot.OpenRouter.Tests/IdePlusPlus.Copilot.OpenRouter.Tests.csproj" />
     <Project Path="tests/IdePlusPlus.Debug.Tests/IdePlusPlus.Debug.Tests.csproj" />
     <Project Path="tests/IdePlusPlus.Editor.Tests/IdePlusPlus.Editor.Tests.csproj" />
+    <Project Path="tests/IdePlusPlus.Headless.Tests/IdePlusPlus.Headless.Tests.csproj" />
     <Project Path="tests/IdePlusPlus.Infrastructure.Tests/IdePlusPlus.Infrastructure.Tests.csproj" />
     <Project Path="tests/IdePlusPlus.NuGet.Tests/IdePlusPlus.NuGet.Tests.csproj" />
     <Project Path="tests/IdePlusPlus.ProjectSystem.Tests/IdePlusPlus.ProjectSystem.Tests.csproj" />
