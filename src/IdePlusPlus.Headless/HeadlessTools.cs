@@ -157,7 +157,7 @@ public sealed class HeadlessTools(HeadlessConfig config, ProposalService proposa
     }
 
     [McpServerTool(Name = "get_proposal", ReadOnly = true, Destructive = false)]
-    [Description("One proposal: status, the worker's summary, plan, risks and tests, the workspace checks, the diff and its hash. Waits up to wait_seconds for a running one to finish.")]
+    [Description("One proposal: status, the worker's summary, plan, risks and tests, the workspace checks, the diff and its hash. Waits up to waitSeconds for a running one to finish.")]
     public async Task<string> GetProposal(
         [Description("Proposal id.")] string id,
         [Description("Seconds to wait for a running proposal, 0 to 600. Default 0.")] int waitSeconds = 0,
@@ -175,7 +175,7 @@ public sealed class HeadlessTools(HeadlessConfig config, ProposalService proposa
     }
 
     [McpServerTool(Name = "propose_fix", ReadOnly = false, Destructive = false)]
-    [Description("Start IDE++'s own agent on a fix, in a new git worktree and branch of its own (nobody's checkout is touched). It reads the code, edits, builds and tests, then the workspace checks run. Returns the result, or 'still running' when wait_seconds runs out: then call get_proposal to wait more. Show the user the plan, checks, diff and diff hash before anything is applied.")]
+    [Description("Start IDE++'s own agent on a fix, in a new git worktree and branch of its own (nobody's checkout is touched). It reads the code, edits, builds and tests, then the workspace checks run. Returns the result, or 'still running' when waitSeconds runs out: then call get_proposal to wait more. Show the user the plan, checks, diff and diff hash before anything is applied.")]
     public async Task<string> ProposeFix(
         [Description("Workspace name, from list_workspaces.")] string workspace,
         [Description("What is wrong, what to change and where, and why. Include the evidence (file and line, log line, ticket note). The more precise, the better the fix.")] string goal,
@@ -333,7 +333,8 @@ public sealed class HeadlessTools(HeadlessConfig config, ProposalService proposa
     {
         try
         {
-            return read();
+            // WorkspaceFileReader is shared with the IDE++ window, where the root is "the open solution directory".
+            return read().Replace("the open solution directory", "the workspace", StringComparison.Ordinal);
         }
         catch (HeadlessException ex)
         {

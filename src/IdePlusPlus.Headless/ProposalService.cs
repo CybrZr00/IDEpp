@@ -200,7 +200,7 @@ public sealed partial class ProposalService
 
         if (string.IsNullOrWhiteSpace(diffHash))
         {
-            throw new HeadlessException("diff_hash is required: the hash the user was shown with the diff they approved.");
+            throw new HeadlessException("diffHash is required: the hash the user was shown with the diff they approved.");
         }
 
         var diff = await _git.StageAndDiffAsync(proposal.Worktree, proposal.BaseCommit, cancellationToken);

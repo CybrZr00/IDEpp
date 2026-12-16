@@ -83,7 +83,7 @@ public sealed class StdioServerTests : IDisposable
 
         (await CallAsync(client, "list_workspaces", [], timeout.Token)).ShouldContain("Demo:");
         (await CallAsync(client, "read_file", new() { ["workspace"] = "Demo", ["file"] = "Greeter.cs" }, timeout.Token)).ShouldContain("\"hello\"");
-        (await CallAsync(client, "read_file", new() { ["workspace"] = "Demo", ["file"] = "../../outside.txt" }, timeout.Token)).ShouldContain("Refused");
+        (await CallAsync(client, "read_file", new() { ["workspace"] = "Demo", ["file"] = "../../outside.txt" }, timeout.Token)).ShouldContain("outside the workspace");
         (await CallAsync(client, "search_text", new() { ["workspace"] = "Demo", ["pattern"] = "Hello" }, timeout.Token)).ShouldContain("Greeter.cs");
         (await CallAsync(client, "git_log", new() { ["workspace"] = "Demo" }, timeout.Token)).ShouldContain("Initial");
         (await CallAsync(client, "get_proposal", new() { ["id"] = "..\\..\\x" }, timeout.Token)).ShouldContain("No proposal");

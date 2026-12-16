@@ -25,7 +25,7 @@ public static class ProposalReport
         if (running)
         {
             var minutes = (int)(DateTimeOffset.UtcNow - proposal.UpdatedUtc).TotalMinutes;
-            text.Append($"\nThe worker is still running ({minutes} min since its last update). Call get_proposal with wait_seconds to wait for it.\n");
+            text.Append($"\nThe worker is still running ({minutes} min since its last update). Call get_proposal with waitSeconds to wait for it.\n");
             return text.ToString();
         }
 
