@@ -24,13 +24,16 @@ public sealed partial class ProposalService
 
     private sealed record Job(string Id, CancellationTokenSource Stop, Task Run);
 
-    public ProposalService(HeadlessConfig config, IChatClient client, GitCli git, ProposalStore store, CancellationToken hostStopping)
+    private readonly WorkspaceCloner? _clones;
+
+    public ProposalService(HeadlessConfig config, IChatClient client, GitCli git, ProposalStore store, CancellationToken hostStopping, WorkspaceCloner? clones = null)
     {
         _config = config;
         _client = client;
         _git = git;
         _store = store;
         _hostStopping = hostStopping;
+        _clones = clones;
     }
 
     /// <summary>Anything left marked Running belonged to a host that has gone; its worktree is kept for a revision.</summary>
@@ -219,7 +222,7 @@ public sealed partial class ProposalService
         var approver = $"{Environment.UserDomainName}\\{Environment.UserName}";
         var messagePath = Path.Combine(_store.FolderOf(id), "commit-message.txt");
         File.WriteAllText(messagePath, CommitMessage(proposal, message, approver), new UTF8Encoding(false));
-        var commit = await _git.RunAsync(proposal.Worktree, cancellationToken, "commit", "-F", messagePath);
+        var commit = await _git.RunAsync(proposal.Worktree, cancellationToken, [.. await IdentityAsync(proposal.Worktree, cancellationToken), "commit", "-F", messagePath]);
         if (!commit.Succeeded)
         {
             throw new HeadlessException($"git commit failed: {ProcessRunner.Tail(commit.Output, 2000)}");
@@ -477,10 +480,47 @@ public sealed partial class ProposalService
         _store.Save(proposal);
     }
 
-    private WorkspaceConfig RequireWorkspace(string name) =>
-        _config.FindWorkspace(name)
-        ?? throw new HeadlessException(
-            $"No workspace '{name}'. Configured: {string.Join(", ", _config.Workspaces.Select(w => w.Name))}.");
+    private WorkspaceConfig RequireWorkspace(string name)
+    {
+        var workspace = _config.FindWorkspace(name)
+                        ?? throw new HeadlessException(
+                            $"No workspace '{name}'. Configured: {string.Join(", ", _config.Workspaces.Select(w => w.Name))}.");
+        _clones?.EnsureReady(workspace);
+        return workspace;
+    }
+
+    /// <summary>
+    /// "-c user.name=... -c user.email=..." when git has no identity for this user, so a first-time user's apply still
+    /// commits. IDEPP_HEADLESS_GIT_NAME and _EMAIL (Rosey sets them from the signed-in user) say who; otherwise the Windows
+    /// account. A configured identity always wins.
+    /// </summary>
+    private async Task<string[]> IdentityAsync(string worktree, CancellationToken cancellationToken)
+    {
+        var name = await _git.RunAsync(worktree, cancellationToken, "config", "user.name");
+        var email = await _git.RunAsync(worktree, cancellationToken, "config", "user.email");
+        var hasName = name.Succeeded && name.Output.Trim().Length > 0;
+        var hasEmail = email.Succeeded && email.Output.Trim().Length > 0;
+        if (hasName && hasEmail)
+        {
+            return [];
+        }
+
+        List<string> settings = [];
+        if (!hasName)
+        {
+            var fallback = Environment.GetEnvironmentVariable("IDEPP_HEADLESS_GIT_NAME");
+            settings.AddRange(["-c", $"user.name={(string.IsNullOrWhiteSpace(fallback) ? Environment.UserName : fallback.Trim())}"]);
+        }
+
+        if (!hasEmail)
+        {
+            var fallback = Environment.GetEnvironmentVariable("IDEPP_HEADLESS_GIT_EMAIL");
+            var address = string.IsNullOrWhiteSpace(fallback) ? $"{Environment.UserName}@{Environment.UserDomainName}".ToLowerInvariant() : fallback.Trim();
+            settings.AddRange(["-c", $"user.email={address}"]);
+        }
+
+        return [.. settings];
+    }
 
     internal static string BranchName(string? ticket, string goal, string id)
     {

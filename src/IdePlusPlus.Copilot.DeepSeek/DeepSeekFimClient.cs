@@ -16,7 +16,7 @@ namespace IdePlusPlus.Copilot.DeepSeek;
 /// </summary>
 public sealed class DeepSeekFimClient : IInlineCompletionProvider
 {
-    public const string ApiKeySettingName = "DeepSeekApiKey";
+    public const string ApiKeySettingName = DeepSeekChatClient.ApiKeySettingName;
 
     private const string FimCompletionsUrl = "https://api.deepseek.com/beta/completions";
     /// <summary>One of the two models DeepSeek's FIM endpoint accepts (deepseek-flash,

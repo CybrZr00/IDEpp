@@ -10,7 +10,7 @@ namespace IdePlusPlus.Headless;
 /// Destructive is set explicitly everywhere: unset, it reads as true.
 /// </summary>
 [McpServerToolType]
-public sealed class HeadlessTools(HeadlessConfig config, ProposalService proposals, GitCli git)
+public sealed class HeadlessTools(HeadlessConfig config, ProposalService proposals, GitCli git, WorkspaceCloner clones)
 {
     private const int MaxWaitSeconds = 600;
     private const int DefaultProposeWaitSeconds = 240;
@@ -28,6 +28,12 @@ public sealed class HeadlessTools(HeadlessConfig config, ProposalService proposa
 
         foreach (var workspace in config.Workspaces)
         {
+            if (clones.Status(workspace) is { } cloneStatus)
+            {
+                lines.Add($"{workspace.Name}: {workspace.Path}, {cloneStatus}.");
+                continue;
+            }
+
             var head = Directory.Exists(workspace.Path)
                 ? await git.ResolveCommitAsync(workspace.Path, workspace.BaseRef, cancellationToken)
                 : null;
@@ -36,7 +42,7 @@ public sealed class HeadlessTools(HeadlessConfig config, ProposalService proposa
                       + (workspace.AllowBuildFileEdits ? ", build-file edits allowed" : ""));
         }
 
-        lines.Add($"Model: {config.Provider} {config.Model}.");
+        lines.Add($"Model: {config.Provider} {config.Model}{(config.Provider == "openai" ? $" at {config.BaseUrl}" : "")}.");
         return string.Join('\n', lines);
     }
 
@@ -305,9 +311,13 @@ public sealed class HeadlessTools(HeadlessConfig config, ProposalService proposa
         return ProposalReport.Describe(proposal, includeDiff && !running ? proposals.LoadDiff(proposal.Id) : null, running, note);
     }
 
-    private WorkspaceConfig RequireWorkspace(string name) =>
-        config.FindWorkspace(name)
-        ?? throw new HeadlessException($"No workspace '{name}'. Configured: {string.Join(", ", config.Workspaces.Select(w => w.Name))}.");
+    private WorkspaceConfig RequireWorkspace(string name)
+    {
+        var workspace = config.FindWorkspace(name)
+                        ?? throw new HeadlessException($"No workspace '{name}'. Configured: {string.Join(", ", config.Workspaces.Select(w => w.Name))}.");
+        clones.EnsureReady(workspace);
+        return workspace;
+    }
 
     /// <summary>The folder a read works in: the workspace's clone, or a proposal's worktree.</summary>
     private string Root(string workspace, string? proposalId)
