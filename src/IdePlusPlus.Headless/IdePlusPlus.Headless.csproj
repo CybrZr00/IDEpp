@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    IDE++ without a window: a stdio MCP server another app (Rosey) starts, so its model can read a repository and
+    hand a fix to IDE++'s own agent loop, which works in a private git worktree. Deliberately references nothing that
+    pulls in WPF (Shell, Editor, Diff, Roslyn): it runs as a plain console process.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>IdePlusPlus.Headless</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\IdePlusPlus.Copilot.Core\IdePlusPlus.Copilot.Core.csproj" />
+    <ProjectReference Include="..\IdePlusPlus.Copilot.Anthropic\IdePlusPlus.Copilot.Anthropic.csproj" />
+    <ProjectReference Include="..\IdePlusPlus.Copilot.OpenRouter\IdePlusPlus.Copilot.OpenRouter.csproj" />
+    <ProjectReference Include="..\IdePlusPlus.Infrastructure\IdePlusPlus.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="IdePlusPlus.Headless.Tests" />
+  </ItemGroup>
+
+</Project>
