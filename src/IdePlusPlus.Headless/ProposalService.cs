@@ -277,15 +277,16 @@ public sealed partial class ProposalService
         }
 
         var workspace = RequireWorkspace(proposal.Workspace);
+        var baseBranch = proposal.BaseRef.StartsWith("origin/", StringComparison.Ordinal) ? proposal.BaseRef["origin/".Length..] : workspace.PullRequestBase;
         var remote = await _git.RunAsync(proposal.Worktree, cancellationToken, "remote", "get-url", "origin");
         if (!remote.Succeeded || !remote.Output.Contains("github.com", StringComparison.OrdinalIgnoreCase))
         {
             throw new HeadlessException(
-                $"origin is not on GitHub ({remote.Output.Trim()}), so open the pull request with the TFS tools "
-                + $"(create_tfs_pull_request, source branch {proposal.Branch}).");
+                $"origin is not on GitHub ({remote.Output.Trim()}), so open the pull request with the TFS tools: "
+                + $"create_tfs_pull_request with source branch {proposal.Branch}, target branch {baseBranch} and title "
+                + $"\"{Subject(proposal, title)}\"; describe it from the proposal's plan, risks and checks.");
         }
 
-        var baseBranch = proposal.BaseRef.StartsWith("origin/", StringComparison.Ordinal) ? proposal.BaseRef["origin/".Length..] : workspace.PullRequestBase;
         var bodyPath = Path.Combine(_store.FolderOf(id), "pull-request.md");
         File.WriteAllText(bodyPath, string.IsNullOrWhiteSpace(body) ? PullRequestBody(proposal) : body, new UTF8Encoding(false));
         var result = await ProcessRunner.RunAsync(
