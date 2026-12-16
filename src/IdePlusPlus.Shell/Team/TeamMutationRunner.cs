@@ -229,11 +229,11 @@ public sealed class TeamMutationRunner
             // The caller was cancelled: the run is abandoned, not classified.
             cancellationToken.ThrowIfCancellationRequested();
 
-            // TestRunService's WaitForExitAsync swallows the cancellation, kills `dotnet test` and
-            // returns whatever the .trx holds - which, because the .trx is only written at the end, is
-            // nothing. So the token, not an exception, is what says the run was cut short. A mutant
-            // that loops forever (a negated `while`, a boundary flip) lands here, and calling that
-            // Survived would send the mutation tester off writing tests the suite already passes.
+            // A run the timeout stops throws, and is TimedOut above. The token is checked again here
+            // only as a guard: should a run ever come back empty after the timeout fired, it must not
+            // be classified as Survived. A mutant that loops forever (a negated `while`, a boundary
+            // flip) is exactly that run, and calling it Survived would send the mutation tester off
+            // writing tests the suite already passes.
             return Classify(results, timeout.IsCancellationRequested);
         }
         finally

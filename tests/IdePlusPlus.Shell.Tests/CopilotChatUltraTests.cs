@@ -321,6 +321,41 @@ public sealed class CopilotChatUltraTests : IDisposable
         viewModel.UltraStartOptions[2].ShouldBe(earlier);
     });
 
+    /// <summary>A file the team deleted used to be left out with "delete it yourself if you agree". It is now
+    /// offered as a delete to review - and, like every team proposal, nothing happens until it is accepted.</summary>
+    [Fact]
+    public void ATeamResultThatDeletesAnUnchangedFile_OffersTheDeleteForReview() => RunOnUiThread(async () =>
+    {
+        var doomed = Path.Combine(_repo.RepositoryRoot, "Lib", "Doomed.cs");
+        File.WriteAllText(doomed, "public class Doomed { }\n");
+        TeamRepositoryFixture.Git(_repo.RepositoryRoot, "add", "-A");
+        TeamRepositoryFixture.Git(_repo.RepositoryRoot, "commit", "-m", "a file the team will delete");
+        var earlier = TeamGitWorkspace.GetTeamBranchName("deleter");
+        TeamRepositoryFixture.Git(_repo.RepositoryRoot, "switch", "-c", earlier);
+        TeamRepositoryFixture.Git(_repo.RepositoryRoot, "rm", "-q", "Lib/Doomed.cs");
+        TeamRepositoryFixture.Git(_repo.RepositoryRoot, "commit", "-m", "the team deleted it");
+        TeamRepositoryFixture.Git(_repo.RepositoryRoot, "switch", "main");
+        _http.Script = n => n == 1 ? ToolCall(TeamTools.DoneToolName, new { summary = "already there" }) : Text("done");
+        var viewModel = CreateViewModel(workers: 1);
+        viewModel.SelectedEffort = ChatEffort.Ultra;
+
+        await viewModel.RefreshUltraStartOptionsAsync();
+        viewModel.UltraStartFrom = earlier;
+        viewModel.InputText = "Carry on.";
+        await viewModel.SendCommand.ExecuteAsync(null);
+
+        var proposal = viewModel.Messages.OfType<EditProposalViewModel>().ShouldHaveSingleItem();
+        proposal.FilePath.Replace('\\', '/').ShouldBe("Lib/Doomed.cs");
+        proposal.IsDeleteFile.ShouldBeTrue();
+        proposal.IsDecided.ShouldBeFalse();
+        File.Exists(doomed).ShouldBeTrue("nothing is deleted until the user accepts");
+
+        await proposal.AcceptCommand.ExecuteAsync(null);
+
+        proposal.WasApplied.ShouldBeTrue(proposal.ToolResultText);
+        File.Exists(doomed).ShouldBeFalse();
+    });
+
     [Fact]
     public void StartFrom_ABranchALaterRunCarriedOnFrom_AsksFirst_AndCanCarryOnFromTheLaterOne() => RunOnUiThread(async () =>
     {

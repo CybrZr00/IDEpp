@@ -123,6 +123,60 @@ public sealed class GitService
         return (success, success ? stdOut : stdErr);
     }
 
+    /// <summary>
+    /// Recent commits, newest first, each as "hash date author: subject" followed by the files it
+    /// touched (--name-status). Optionally limited to commits that changed one path. The path goes
+    /// after "--", so a model-chosen path that starts with '-' can never be read as an option.
+    /// </summary>
+    public async Task<(bool Success, string Output)> GetLogAsync(
+        string repositoryDirectory,
+        string? relativePath = null,
+        int maxCount = 20,
+        CancellationToken cancellationToken = default)
+    {
+        List<string> arguments =
+        [
+            "log", "--no-color", "--date=short", "--name-status",
+            "--format=%h %ad %an: %s", $"--max-count={Math.Max(1, maxCount)}",
+        ];
+
+        if (!string.IsNullOrWhiteSpace(relativePath))
+        {
+            arguments.Add("--");
+            arguments.Add(relativePath);
+        }
+
+        var (success, stdOut, stdErr) = await RunRawAsync(repositoryDirectory, arguments, cancellationToken);
+        return (success, success ? stdOut : stdErr);
+    }
+
+    /// <summary>
+    /// One commit: its full message, a stat of the files it changed, and its patch, optionally limited
+    /// to one path. The revision comes from a model, so it follows --end-of-options: whatever it says,
+    /// git reads it as a revision and never as an option (an "--output=file" would otherwise write a
+    /// file). Callers should still refuse one that starts with '-'.
+    /// </summary>
+    public async Task<(bool Success, string Output)> GetShowAsync(
+        string repositoryDirectory,
+        string revision,
+        string? relativePath = null,
+        CancellationToken cancellationToken = default)
+    {
+        List<string> arguments =
+        [
+            "show", "--no-color", "--stat", "--patch", "--format=fuller", "--end-of-options", revision,
+        ];
+
+        if (!string.IsNullOrWhiteSpace(relativePath))
+        {
+            arguments.Add("--");
+            arguments.Add(relativePath);
+        }
+
+        var (success, stdOut, stdErr) = await RunRawAsync(repositoryDirectory, arguments, cancellationToken);
+        return (success, success ? stdOut : stdErr);
+    }
+
     private static async Task<GitCommandResult> RunAsync(
         string workingDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {

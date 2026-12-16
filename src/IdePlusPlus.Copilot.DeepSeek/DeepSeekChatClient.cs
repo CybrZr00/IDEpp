@@ -23,6 +23,10 @@ namespace IdePlusPlus.Copilot.DeepSeek;
 /// </summary>
 public sealed class DeepSeekChatClient : IChatClient
 {
+    /// <summary>The secret-store name of the DeepSeek key, shared with inline completion (DeepSeekFimClient). Kept here so
+    /// this file builds on its own: IdePlusPlus.Headless compiles it in without the WPF editor this project references.</summary>
+    public const string ApiKeySettingName = "DeepSeekApiKey";
+
     /// <summary>DeepSeek's current name for V4.1 Flash. deepseek-v4-flash, the name before it, is
     /// only routed here for compatibility, and deepseek-chat/-reasoner are retired.</summary>
     public const string DefaultModel = "deepseek-flash";
@@ -48,7 +52,7 @@ public sealed class DeepSeekChatClient : IChatClient
         ChatEffort effort = ChatEffort.None,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var apiKey = _settingsStore.GetSecret(DeepSeekFimClient.ApiKeySettingName);
+        var apiKey = _settingsStore.GetSecret(ApiKeySettingName);
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             yield return new StreamError("No DeepSeek API key set. Add one via Tools > Settings.");
@@ -87,7 +91,7 @@ public sealed class DeepSeekChatClient : IChatClient
     /// </summary>
     public async Task<IReadOnlyList<string>> GetAvailableModelsAsync(CancellationToken cancellationToken = default)
     {
-        var apiKey = _settingsStore.GetSecret(DeepSeekFimClient.ApiKeySettingName);
+        var apiKey = _settingsStore.GetSecret(ApiKeySettingName);
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             return [];

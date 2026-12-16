@@ -32,6 +32,8 @@ public static class SubAgentTools
         WorkspaceTools.ReadFile,
         WorkspaceTools.ListFiles,
         WorkspaceTools.SearchCodebase,
+        WorkspaceTools.SearchText,
+        WorkspaceTools.FindFiles,
         SymbolTools.FindSymbol,
         SymbolTools.FindReferences,
         DiagnosticTools.GetDiagnostics,
@@ -45,8 +47,9 @@ public static class SubAgentTools
                      "findings labelled by task. Use this instead of investigating several unrelated things " +
                      "one at a time in this conversation - e.g. comparing approaches, or checking how " +
                      "something is used across unrelated areas of the codebase. Each sub-agent only has " +
-                     "read_file, list_files, search_codebase, find_symbol, find_references and " +
-                     "get_diagnostics - it cannot edit anything, run commands, or ask a follow-up question, so " +
+                     "read_file, list_files, search_codebase, search_text, find_files, find_symbol, " +
+                     "find_references and get_diagnostics - it cannot edit anything, run commands, or ask a " +
+                     "follow-up question, so " +
                      "give each task everything it needs up front. Most useful with a cloud provider - a local " +
                      "model server usually serves one request at a time, so tasks may run one after another " +
                      "rather than truly in parallel.",

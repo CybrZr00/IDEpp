@@ -136,6 +136,42 @@ public sealed class TestRunServiceTests : IDisposable
         stopwatch.Stop();
         stopwatch.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(7));
         _runService.IsRunning.ShouldBeFalse();
+
+        // A killed run has no .trx, so returning its "results" is returning an empty list that
+        // reads as "no tests ran". Every caller's timeout branch depends on this throwing.
+        await Should.ThrowAsync<OperationCanceledException>(runTask);
+    }
+
+    [Fact]
+    public async Task RunForOutcomeAsync_ReportsTheExitCode()
+    {
+        var failing = await _runService.RunForOutcomeAsync(
+            _project.CsprojPath,
+            filterFullyQualifiedNames: ["ScratchRunTests.SampleTests.FailingTest"],
+            onOutputLine: _ => { });
+        var passing = await _runService.RunForOutcomeAsync(
+            _project.CsprojPath,
+            filterFullyQualifiedNames: ["ScratchRunTests.SampleTests.PassingTest"],
+            onOutputLine: _ => { });
+
+        failing.ExitCode.ShouldNotBeNull();
+        failing.ExitCode.ShouldNotBe(0);
+        failing.Results.ShouldHaveSingleItem().Outcome.ShouldBe(TestOutcome.Failed);
+        failing.OutputTail.ShouldNotBeEmpty();
+        passing.ExitCode.ShouldBe(0);
+        passing.Results.ShouldHaveSingleItem().Outcome.ShouldBe(TestOutcome.Passed);
+    }
+
+    [Fact]
+    public async Task RunForOutcomeAsync_FilterMatchingNothing_HasNoResultsAndExitCodeZero()
+    {
+        var outcome = await _runService.RunForOutcomeAsync(
+            _project.CsprojPath,
+            filterFullyQualifiedNames: ["ScratchRunTests.SampleTests.NoSuchTest"],
+            onOutputLine: _ => { });
+
+        outcome.Results.ShouldBeEmpty();
+        outcome.ExitCode.ShouldBe(0);
     }
 
     [Fact]

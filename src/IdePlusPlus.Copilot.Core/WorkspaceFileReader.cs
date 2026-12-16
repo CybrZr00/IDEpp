@@ -6,7 +6,7 @@ namespace IdePlusPlus.Copilot.Core;
 /// so "../../../AppData/Local/IdePlusPlus/secrets.json" has to be impossible rather than merely
 /// unlikely. Results are size-capped so one oversized file can't blow the context window.
 /// </summary>
-public sealed class WorkspaceFileReader
+public sealed partial class WorkspaceFileReader
 {
     public const int MaxFileChars = 60_000;
     public const int MaxListedEntries = 400;
@@ -93,6 +93,11 @@ public sealed class WorkspaceFileReader
         catch (IOException ex)
         {
             return $"Could not read {relativePath}: {ex.Message}";
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Reported, not thrown: thrown, it reached the chat loop's generic handler and ended the turn.
+            return $"Could not read {relativePath}: access denied.";
         }
     }
 
@@ -183,16 +188,38 @@ public sealed class WorkspaceFileReader
             : string.Join("\n", entries);
     }
 
+    /// <summary>
+    /// Hidden files are still listed (AttributesToSkip = 0, as before); an inaccessible entry is
+    /// skipped rather than failing the whole walk.
+    /// </summary>
+    private static readonly EnumerationOptions WalkOptions = new()
+    {
+        IgnoreInaccessible = true,
+        RecurseSubdirectories = false,
+        AttributesToSkip = 0,
+    };
+
+    /// <summary>
+    /// Every file and folder under <paramref name="directory"/>, skipping the excluded folders.
+    ///
+    /// Each folder is read into lists inside the try. The enumerables are lazy, so a try around only
+    /// creating them - as this used to be - let an access-denied or vanished folder throw mid-iteration,
+    /// outside it, and take down list_files, search_text and find_files with it. A folder that cannot
+    /// be read now contributes nothing.
+    ///
+    /// A junction or symlinked folder is listed but not entered: one that points at its own ancestor
+    /// would otherwise recurse forever.
+    /// </summary>
     private static IEnumerable<string> EnumerateEntries(string directory, bool recursive)
     {
-        IEnumerable<string> directories;
-        IEnumerable<string> files;
+        List<string> directories;
+        List<string> files;
         try
         {
-            directories = Directory.EnumerateDirectories(directory).Where(d => !IsExcluded(d));
-            files = Directory.EnumerateFiles(directory);
+            directories = [.. Directory.EnumerateDirectories(directory, "*", WalkOptions).Where(d => !IsExcluded(d))];
+            files = [.. Directory.EnumerateFiles(directory, "*", WalkOptions)];
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             yield break;
         }
@@ -206,7 +233,7 @@ public sealed class WorkspaceFileReader
         {
             yield return subdirectory;
 
-            if (!recursive)
+            if (!recursive || IsReparsePoint(subdirectory))
             {
                 continue;
             }
@@ -215,6 +242,18 @@ public sealed class WorkspaceFileReader
             {
                 yield return nested;
             }
+        }
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return new DirectoryInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true; // Cannot tell - not entering it is the safe answer.
         }
     }
 

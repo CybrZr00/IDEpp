@@ -1,5 +1,6 @@
 using System.IO;
 using IdePlusPlus.Build;
+using IdePlusPlus.Copilot.Core;
 using IdePlusPlus.Copilot.Core.Team.Pipeline;
 using IdePlusPlus.TestRunner;
 
@@ -195,10 +196,10 @@ internal sealed class PipelineGate(
                     continue;
                 }
 
-                IReadOnlyList<TestResult> results;
+                TestRunOutcome outcome;
                 try
                 {
-                    results = await service.RunAsync(path, null, _ => { }, limit.Token);
+                    outcome = await service.RunForOutcomeAsync(path, null, _ => { }, limit.Token);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -216,8 +217,26 @@ internal sealed class PipelineGate(
                     continue;
                 }
 
+                var results = outcome.Results;
                 if (results.Count == 0)
                 {
+                    // A test project that did not build, or could not run, has not passed - it was a
+                    // note before, which let a gate with every test project broken come out clean.
+                    if (outcome.ExitCode is not 0)
+                    {
+                        var tail = string.Join("\n", outcome.OutputTail);
+                        if (tail.Length > BuildTools.MaxRawOutputChars)
+                        {
+                            tail = tail[^BuildTools.MaxRawOutputChars..];
+                        }
+
+                        var exit = outcome.ExitCode is { } code ? $"exit code {code}" : "exit code unknown";
+                        failures.Add(new GateTestFailure($"{name} (test run)", $"failed before any test reported a result ({exit}): {tail}"));
+                        failed++;
+                        ran = true;
+                        continue;
+                    }
+
                     notes.Add($"{name}: no tests ran");
                     continue;
                 }

@@ -320,8 +320,9 @@ public sealed class HookService
     }
 
     /// <summary>The names a tool can be matched under, the name and input shape hook scripts see, and
-    /// the absolute file it touches (if any).</summary>
-    private static (IReadOnlyList<string> Names, string PayloadName, JsonObject Input, string? FilePath) Describe(
+    /// the absolute file it touches (if any). Internal for the tests: it is the whole of what a hook
+    /// script is shown, and the only other way to reach it is a real, trusted hook command.</summary>
+    internal static (IReadOnlyList<string> Names, string PayloadName, JsonObject Input, string? FilePath) Describe(
         string toolName, JsonObject input, string directory)
     {
         var hookInput = (JsonObject)input.DeepClone();
@@ -338,6 +339,20 @@ public sealed class HookService
                 var alias = mode == "whole_file" ? "Write" : "Edit";
                 var filePath = Absolute(input["file"]?.ToString());
                 hookInput["file_path"] = filePath;
+
+                // A delete or move has no content to show. Matched as "Edit" so an existing
+                // "Edit" or "propose_edit" hook still sees it, with 'operation' saying which it is.
+                if (mode is "delete_file" or "move_file")
+                {
+                    hookInput["operation"] = mode;
+                    if (mode == "move_file")
+                    {
+                        hookInput["new_file_path"] = Absolute(input["new_path"]?.ToString());
+                    }
+
+                    return (["Edit", toolName], "Edit", hookInput, filePath);
+                }
+
                 if (mode == "whole_file")
                 {
                     hookInput["content"] = input["new_text"]?.ToString();

@@ -10,7 +10,7 @@ using IdePlusPlus.Roslyn;
 namespace IdePlusPlus.Shell;
 
 /// <summary>
-/// Dispatches exactly SubAgentTools.AllowedTools' six tool calls against a given solution directory
+/// Dispatches exactly SubAgentTools.AllowedTools' tool calls against a given solution directory
 /// - the shared implementation behind both investigate_parallel's sub-agents
 /// (CopilotChatPaneViewModel.RunInvestigateParallelAsync) and scheduled automation runs
 /// (ScheduledAutomationService), so this read-only behavior - including its exact wording - is
@@ -79,6 +79,42 @@ public sealed class ReadOnlyToolDispatcher
             case WorkspaceTools.SearchCodebaseToolName:
                 return await SearchCodebaseAsync(arguments?["query"]?.GetValue<string>(), cancellationToken);
 
+            // A whole-solution walk is file I/O on every file, so it is kept off whatever thread
+            // called in. The reader's unsaved-content provider is already called concurrently by
+            // investigate_parallel's sub-agents, so running it on the pool is nothing new.
+            case WorkspaceTools.SearchTextToolName:
+                var textPattern = arguments?["pattern"]?.GetValue<string>();
+                if (string.IsNullOrEmpty(textPattern))
+                {
+                    return (true, "search_text requires a 'pattern' argument.");
+                }
+
+                var searchReport = await Task.Run(
+                    () => _workspaceFileReader.SearchText(
+                        solutionDirectory,
+                        textPattern,
+                        arguments?["regex"]?.GetValue<bool>() ?? false,
+                        arguments?["caseSensitive"]?.GetValue<bool>() ?? false,
+                        arguments?["include"]?.GetValue<string>(),
+                        arguments?["directory"]?.GetValue<string>(),
+                        arguments?["maxResults"]?.GetValue<int>(),
+                        cancellationToken),
+                    cancellationToken);
+                return (IsSearchFailure(searchReport), searchReport);
+
+            case WorkspaceTools.FindFilesToolName:
+                var filePattern = arguments?["pattern"]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(filePattern))
+                {
+                    return (true, "find_files requires a 'pattern' argument.");
+                }
+
+                var findReport = await Task.Run(
+                    () => _workspaceFileReader.FindFiles(
+                        solutionDirectory, filePattern, arguments?["directory"]?.GetValue<string>(), cancellationToken),
+                    cancellationToken);
+                return (IsSearchFailure(findReport), findReport);
+
             case SymbolTools.FindSymbolToolName:
                 var symbolName = arguments?["name"]?.GetValue<string>();
                 return symbolName is null
@@ -101,6 +137,14 @@ public sealed class ReadOnlyToolDispatcher
                 return (true, $"'{toolName}' is not available here.");
         }
     }
+
+    /// <summary>The reader reports problems as text, like read_file does; these are the ones that mean
+    /// the search never ran, as opposed to running and finding nothing.</summary>
+    private static bool IsSearchFailure(string report) =>
+        report.StartsWith("Refused:", StringComparison.Ordinal)
+        || report.StartsWith("Directory not found:", StringComparison.Ordinal)
+        || report.StartsWith("Invalid regular expression:", StringComparison.Ordinal)
+        || report.StartsWith("The regular expression took too long", StringComparison.Ordinal);
 
     private async Task<(bool IsError, string Text)> SearchCodebaseAsync(string? query, CancellationToken cancellationToken)
     {

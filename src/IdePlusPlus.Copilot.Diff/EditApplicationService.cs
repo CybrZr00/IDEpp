@@ -243,6 +243,16 @@ public sealed class EditApplicationService
     {
         result = "";
 
+        // A file operation changes where the content lives, never the content: a delete leaves
+        // nothing behind and a move carries it over as it is. Whether it may happen at all is
+        // ValidateFileOperation's question, not this one's.
+        if (operation.IsFileOperation)
+        {
+            result = operation.IsDeleteFile ? "" : currentContent;
+            error = null;
+            return true;
+        }
+
         if (FindElisionMarker(operation.NewText) is { } elision)
         {
             error = $"new_text contains what looks like a placeholder for omitted content: \"{elision}\". "
@@ -393,6 +403,95 @@ public sealed class EditApplicationService
         return null;
     }
 
+    /// <summary>
+    /// Why a delete_file or move_file may not happen, or null when it may. Pure, so the facts are
+    /// gathered by the caller (see <see cref="CheckFileOperation"/>) and every rule is testable alone.
+    ///
+    /// Refused rather than resolved: a delete of a file that is not there, or a move onto one that is,
+    /// is a model working from a stale picture, and the useful thing is to tell it so. A source with
+    /// unsaved changes is refused because those changes exist only in the editor - deleting the file
+    /// would lose them, and moving it would leave them behind on the old path.
+    /// </summary>
+    /// <param name="newFullPath">new_path resolved inside the workspace, or null when it is missing
+    /// or resolves outside it.</param>
+    public static string? ValidateFileOperation(
+        EditOperation operation,
+        string fullPath,
+        string? newFullPath,
+        bool sourceExists,
+        bool sourceIsDirty,
+        bool destinationExistsOrOpen)
+    {
+        if (!operation.IsFileOperation)
+        {
+            return null;
+        }
+
+        var verb = operation.IsDeleteFile ? "delete" : "move";
+        if (operation.NewText.Length > 0)
+        {
+            return $"{operation.Mode} takes no new_text. To {verb} a file and change its content, {verb} it in "
+                   + "one call and edit it in another.";
+        }
+
+        if (!sourceExists)
+        {
+            return $"{operation.FilePath} does not exist, so there is nothing to {verb}.";
+        }
+
+        if (sourceIsDirty)
+        {
+            return $"{operation.FilePath} is open in the editor with unsaved changes; save or discard them first.";
+        }
+
+        if (operation.IsDeleteFile)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(operation.NewPath))
+        {
+            return "move_file requires new_path: where the file goes, relative to the open solution.";
+        }
+
+        if (newFullPath is null)
+        {
+            return $"new_path {operation.NewPath} is outside the open solution directory.";
+        }
+
+        if (string.Equals(Path.GetFullPath(fullPath), Path.GetFullPath(newFullPath), StringComparison.OrdinalIgnoreCase))
+        {
+            return $"new_path {operation.NewPath} is the file's current path, so there is nothing to move.";
+        }
+
+        if (destinationExistsOrOpen)
+        {
+            return $"{operation.NewPath} already exists (or is open in the editor). A move never overwrites a file; "
+                   + "pick another path, or delete that file first if replacing it is really what is wanted.";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// <see cref="ValidateFileOperation"/> with the facts read from disk and the editor. Also hands
+    /// back where a move goes, so the caller resolves new_path the same way this did.
+    /// </summary>
+    public string? CheckFileOperation(
+        EditOperation operation, string fullPath, string? workspaceDirectory, out string? newFullPath)
+    {
+        newFullPath = operation.IsMoveFile && !string.IsNullOrWhiteSpace(operation.NewPath)
+            ? ResolveWithinWorkspace(operation.NewPath, workspaceDirectory)
+            : null;
+
+        var source = FindOpenDocument(fullPath);
+        var destinationTaken = newFullPath is not null
+                               && (File.Exists(newFullPath) || Directory.Exists(newFullPath) || FindOpenDocument(newFullPath) is not null);
+
+        return ValidateFileOperation(
+            operation, fullPath, newFullPath, File.Exists(fullPath), source is { IsDirty: true }, destinationTaken);
+    }
+
     private static int CountLines(string text) =>
         text.Length == 0 ? 0 : text.ReplaceLineEndings("\n").Split('\n').Length;
 
@@ -448,6 +547,11 @@ public sealed class EditApplicationService
             return ApplyResult.Conflict;
         }
 
+        if (operation.IsFileOperation)
+        {
+            return ApplyFileOperation(operation, fullPath, workspaceDirectory, out failureDetail);
+        }
+
         if (!TryComputeResultingContent(operation, currentContent, out var newContent, out var error))
         {
             failureDetail = $"{error} The file currently has {CountLines(currentContent)} line(s).";
@@ -477,6 +581,61 @@ public sealed class EditApplicationService
             AtomicFile.WriteAllText(fullPath, newContent);
         }
 
+        return ApplyResult.Applied;
+    }
+
+    /// <summary>
+    /// Deletes or moves the file. The caller has already checked containment of the source and that
+    /// its content is what the proposal was made against; every file-level rule is checked again
+    /// here, since the file may have been changed, opened or replaced while the proposal waited.
+    ///
+    /// An open document follows the file: a deleted file's tab is closed, and a moved file's is
+    /// re-pointed at the new path. Left as it was, either tab would write the old path back into
+    /// existence the next time it was saved.
+    /// </summary>
+    private ApplyResult ApplyFileOperation(
+        EditOperation operation, string fullPath, string? workspaceDirectory, out string? failureDetail)
+    {
+        if (CheckFileOperation(operation, fullPath, workspaceDirectory, out var newFullPath) is { } refusal)
+        {
+            failureDetail = refusal;
+            return operation.IsMoveFile && newFullPath is null && !string.IsNullOrWhiteSpace(operation.NewPath)
+                ? ApplyResult.OutsideWorkspace
+                : ApplyResult.InvalidRange;
+        }
+
+        var openDocument = FindOpenDocument(fullPath);
+        try
+        {
+            if (operation.IsDeleteFile)
+            {
+                // The same recovery convention a closed-file edit already uses.
+                File.Copy(fullPath, fullPath + ".bak", overwrite: true);
+                File.Delete(fullPath);
+                if (openDocument is not null)
+                {
+                    _editorWorkspace.Close(openDocument);
+                }
+            }
+            else
+            {
+                var directory = Path.GetDirectoryName(newFullPath!);
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                File.Move(fullPath, newFullPath!);
+                openDocument?.AttachToFile(newFullPath!);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            failureDetail = $"Could not {(operation.IsDeleteFile ? "delete" : "move")} {operation.FilePath}: {ex.Message}";
+            return ApplyResult.InvalidRange;
+        }
+
+        failureDetail = null;
         return ApplyResult.Applied;
     }
 
